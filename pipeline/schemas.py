@@ -307,6 +307,8 @@ def validate_match(directory: str | Path) -> dict[str, StageFile]:
     """Validate the stage files in one output directory, alone and against each other.
 
     Loading a file checks it against its model, including that every player_id is 1-4.
+    Then all files must share the same video header, rally shot_ids must exist in
+    shots.json, and insight evidence_rally_ids must exist in rallies.json.
     Files that don't exist yet are skipped. Raises ValueError listing every problem,
     otherwise returns the loaded files keyed by file name.
     """
@@ -322,6 +324,15 @@ def validate_match(directory: str | Path) -> dict[str, StageFile]:
         except ValidationError as e:
             errors.append(f"{name}: {e}")
 
+    if files:
+        first_name, first = next(iter(files.items()))
+        for name, file in files.items():
+            if file.video != first.video:
+                errors.append(
+                    f"{name}: video header {file.video.model_dump()} differs from "
+                    f"{first_name} {first.video.model_dump()}"
+                )
+
     rallies = files.get("rallies.json")
     shots = files.get("shots.json")
     if isinstance(rallies, RalliesFile):
@@ -335,6 +346,22 @@ def validate_match(directory: str | Path) -> dict[str, StageFile]:
                     errors.append(
                         f"rallies.json: rally {rally.rally_id} has shot_ids {missing} "
                         "that are not in shots.json"
+                    )
+
+    report = files.get("report.json")
+    if isinstance(report, ReportFile):
+        if not isinstance(rallies, RalliesFile):
+            errors.append(
+                "report.json: cannot check evidence_rally_ids, rallies.json is missing or invalid"
+            )
+        else:
+            known = {rally.rally_id for rally in rallies.rallies}
+            for i, insight in enumerate(report.insights):
+                missing = sorted(set(insight.evidence_rally_ids) - known)
+                if missing:
+                    errors.append(
+                        f"report.json: insight {i} has evidence_rally_ids {missing} "
+                        "that are not in rallies.json"
                     )
 
     if errors:

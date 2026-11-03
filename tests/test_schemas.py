@@ -153,3 +153,21 @@ def test_validate_match_rejects_bad_player_id(tmp_path) -> None:
     path.write_text(json.dumps(data), encoding="utf-8")
     with pytest.raises(ValueError, match=r"(?s)shots.json: .*player_id"):
         s.validate_match(tmp_path)
+
+
+def test_validate_match_rejects_unknown_evidence_rally_id(tmp_path) -> None:
+    save_examples(tmp_path)
+    report = EXAMPLES[6].model_copy(deep=True)
+    report.insights[0].evidence_rally_ids.append(99)
+    report.save(tmp_path / "report.json")
+    with pytest.raises(ValueError, match=r"insight 0 has evidence_rally_ids \[99\]"):
+        s.validate_match(tmp_path)
+
+
+def test_validate_match_rejects_different_video_header(tmp_path) -> None:
+    save_examples(tmp_path)
+    ball = EXAMPLES[1].model_copy(deep=True)
+    ball.video.fps = 25.0
+    ball.save(tmp_path / "ball.json")
+    with pytest.raises(ValueError, match=r"ball\.json: video header .* differs from players\.json"):
+        s.validate_match(tmp_path)

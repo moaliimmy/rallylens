@@ -163,4 +163,6 @@ The ball's pixel position is projected onto the ground plane. While the ball is 
 `validate_match(out_dir)` in `pipeline/schemas.py` loads every stage file that exists in `out_dir`. Files that haven't been written yet are skipped. It raises `ValueError` listing every problem it finds, and otherwise returns the loaded files keyed by file name. It checks that:
 
 - each file matches its model, which includes every `player_id` (and `server_id`) being 1–4;
-- every `shot_ids` entry in rallies.json exists in shots.json. If rallies.json exists, shots.json must exist too.
+- all files have the same `video` header;
+- every `shot_ids` entry in rallies.json exists in shots.json. If rallies.json exists, shots.json must exist too;
+- every `evidence_rally_ids` entry in report.json exists in rallies.json. If report.json exists, rallies.json must exist too.
