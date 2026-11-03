@@ -20,6 +20,7 @@ dependencies = [
     "filterpy",
     "wandb",
     "pyyaml",
+    "pydantic>=2",
 ]
 
 [project.optional-dependencies]

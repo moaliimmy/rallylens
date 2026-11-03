@@ -1,0 +1,144 @@
+# Data contract
+
+Every pipeline stage writes one JSON file into the output directory. The next stage reads it. The pydantic models in `pipeline/schemas.py` are the source of truth: stages read and write only through them (`Model.load(path)`, `model.save(path)`), and the FastAPI backend reuses them. If you change this document, change the models in the same commit.
+
+## Conventions
+
+- **Header.** Every file starts with `schema_version` and `video`.
+- **Units.** All coordinates are image pixels (origin top-left, x right, y down), except in `court_coords.json`, which uses metres.
+- **Missing values are `null`, never `0`.** A `0` always means a real zero. Nullable keys are still always present.
+- **Frames.** Frame indices start at 0. Per-frame files have exactly one entry per video frame, `0 .. n_frames-1`, in order.
+- **Players.** `player_id` is 1–4 and stays the same for the whole video. A player who is not found in a frame is left out of that frame's list.
+- **Confidence.** `conf` is always in `[0, 1]`.
+- **No extra keys.** Unknown keys are rejected.
+
+## Header (all files)
+
+| Field | Type | Meaning |
+|---|---|---|
+| `schema_version` | string | Contract version, currently `"1.0"`. |
+| `video.path` | string | Path of the input video. |
+| `video.fps` | float | Frames per second. |
+| `video.width` | int | Frame width in pixels. |
+| `video.height` | int | Frame height in pixels. |
+| `video.n_frames` | int | Number of frames in the video. |
+
+## players.json
+
+`frames`: one entry per frame.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `frame` | int | Frame index. |
+| `players` | list | Players detected in this frame (0–4 entries, unique `player_id`). |
+| `players[].player_id` | int 1–4 | Stable player identity. |
+| `players[].bbox` | [x1, y1, x2, y2] | Bounding box corners in pixels (top-left, bottom-right). |
+| `players[].conf` | float | Detection confidence. |
+| `players[].side` | `"near"` \| `"far"` | Half of the court the player is on, relative to the camera. |
+
+## ball.json
+
+`frames`: one entry per frame.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `frame` | int | Frame index. |
+| `x`, `y` | float \| null | Ball centre in pixels; `null` when there is no position. |
+| `visible` | bool | The detector found the ball in this frame. |
+| `conf` | float \| null | Detector confidence; set only when `visible`. |
+| `interpolated` | bool | `x`, `y` were filled in by the Kalman filter, not detected. |
+
+The three valid states:
+
+| State | `visible` | `interpolated` | `x`, `y` | `conf` |
+|---|---|---|---|---|
+| Detected | true | false | set | set |
+| Filled in | false | true | set | null |
+| Unknown | false | false | null | null |
+
+## pose.json
+
+`frames`: one entry per frame.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `frame` | int | Frame index. |
+| `poses` | list | One entry per player with a pose this frame. |
+| `poses[].player_id` | int 1–4 | Same identity as in `players.json`. |
+| `poses[].keypoints` | list of 17 | COCO-17 keypoints, each `[x, y, conf]` in pixels, or `null` if not detected. |
+
+Keypoint order (COCO-17, also `schemas.COCO_KEYPOINTS`): nose, left_eye, right_eye, left_ear, right_ear, left_shoulder, right_shoulder, left_elbow, right_elbow, left_wrist, right_wrist, left_hip, right_hip, left_knee, right_knee, left_ankle, right_ankle.
+
+## court_coords.json
+
+Positions on the court, in **metres**. The court is 20 m long and 10 m wide. The camera is assumed to be behind the near baseline. Left and right are as seen in the video.
+
+```
+              far baseline
+     (0,0) +----------------+ (10,0)        x: across the court, 0 → 10 m, left → right
+           |    far side    |               y: along the court,  0 → 20 m, far → near
+           |                |
+           |================|  net, y = 10
+           |                |
+           |   near side    |
+    (0,20) +----------------+ (10,20)
+              near baseline
+                 camera
+```
+
+The origin is the far-left corner. `y` grows towards the camera, the same direction as image `y`, so a top-down plot is oriented like the video.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `homography` | 3×3 floats | Matrix H that maps image pixels `[u, v, 1]` to court metres `[x, y, 1]` (up to scale). |
+| `image_corners` | 4 × [x, y] | Clicked court corners in pixels, ordered far-left, far-right, near-right, near-left. They map to (0,0), (10,0), (10,20), (0,20). |
+| `frames` | list | One entry per frame. |
+| `frames[].frame` | int | Frame index. |
+| `frames[].players` | list | Foot positions of the players present this frame. |
+| `frames[].players[].player_id` | int 1–4 | Player identity. |
+| `frames[].players[].x`, `y` | float | Foot position in metres (bottom-centre of the bbox, projected through H). |
+| `frames[].ball` | {x, y} \| null | Ball position in metres; `null` when ball.json has no position. |
+
+The ball's pixel position is projected onto the ground plane. While the ball is in the air this is only an approximation. Positions can fall slightly outside 0–10 × 0–20.
+
+## shots.json
+
+`shots`: a list of shot events (not per frame), with unique `shot_id`.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `shot_id` | int | Unique shot id. |
+| `player_id` | int 1–4 | Player who hit the shot. |
+| `hit_frame` | int | Frame of racket–ball contact. |
+| `start_frame` | int | First frame of the stroke (`start_frame <= hit_frame`). |
+| `end_frame` | int | Last frame of the stroke (`hit_frame <= end_frame`). |
+| `shot_type` | string | One of `forehand`, `backhand`, `smash`, `serve`, `dropshot`, `other`. |
+| `conf` | float | Classifier confidence for `shot_type`. |
+
+## rallies.json
+
+`rallies`: a list of rallies, with unique `rally_id`.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `rally_id` | int | Unique rally id. |
+| `start_frame` | int | First frame of the rally. |
+| `end_frame` | int | Last frame of the rally (`>= start_frame`). |
+| `server_id` | int 1–4 \| null | Player who served; `null` if unknown. |
+| `shot_ids` | list of int | Shots in this rally, in order (ids from shots.json). |
+| `end_reason` | string \| null | How the rally ended: `winner`, `net` or `out`; `null` if unknown. |
+
+## report.json
+
+| Field | Type | Meaning |
+|---|---|---|
+| `players` | list | Stats per player, unique `player_id`. |
+| `players[].player_id` | int 1–4 | Player identity. |
+| `players[].shot_counts` | {shot_type: int} | Number of shots of each type. |
+| `players[].distance_m` | float \| null | Total distance covered in metres. |
+| `players[].mean_position` | {x, y} \| null | Average court position in metres. |
+| `insights` | list | Tactical insights (target: 3–5). |
+| `insights[].text` | string | One-sentence insight shown to the user. |
+| `insights[].metric` | string | Name of the metric behind it, e.g. `"smash_rate"`. |
+| `insights[].value` | float | Value of that metric. |
+| `insights[].evidence_rally_ids` | list of int | Rallies that show the insight (ids from rallies.json). |
