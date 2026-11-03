@@ -1,4 +1,5 @@
 import json
+from pathlib import Path
 
 import pytest
 from pydantic import ValidationError
@@ -72,7 +73,8 @@ EXAMPLES: list[s.StageFile] = [
                 end_frame=1,
                 server_id=None,
                 shot_ids=[0],
-                end_reason=None,
+                end_reason="double_bounce",
+                winning_side="near",
             )
         ],
     ),
@@ -84,6 +86,7 @@ EXAMPLES: list[s.StageFile] = [
                 shot_counts={"forehand": 1},
                 distance_m=None,
                 mean_position=s.CourtPoint(x=3.5, y=18.0),
+                net_time_pct=12.5,
             )
         ],
         insights=[
@@ -120,3 +123,33 @@ def test_frames_must_cover_video() -> None:
 def test_inconsistent_ball_state_rejected() -> None:
     with pytest.raises(ValidationError):
         s.BallFrame(frame=0, x=0, y=0, visible=False, conf=None, interpolated=False)
+
+
+def save_examples(directory: Path) -> None:
+    names = {model: name for name, model in s.STAGE_FILES.items()}
+    for example in EXAMPLES:
+        example.save(directory / names[type(example)])
+
+
+def test_validate_match_accepts_consistent_files(tmp_path) -> None:
+    save_examples(tmp_path)
+    assert set(s.validate_match(tmp_path)) == set(s.STAGE_FILES)
+
+
+def test_validate_match_rejects_unknown_shot_id(tmp_path) -> None:
+    save_examples(tmp_path)
+    rallies = EXAMPLES[5].model_copy(deep=True)
+    rallies.rallies[0].shot_ids.append(99)
+    rallies.save(tmp_path / "rallies.json")
+    with pytest.raises(ValueError, match=r"rally 0 has shot_ids \[99\]"):
+        s.validate_match(tmp_path)
+
+
+def test_validate_match_rejects_bad_player_id(tmp_path) -> None:
+    save_examples(tmp_path)
+    path = tmp_path / "shots.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["shots"][0]["player_id"] = 5
+    path.write_text(json.dumps(data), encoding="utf-8")
+    with pytest.raises(ValueError, match=r"(?s)shots.json: .*player_id"):
+        s.validate_match(tmp_path)

@@ -6,7 +6,7 @@ The format is documented in docs/data_contract.md. Change both together.
 from pathlib import Path
 from typing import Annotated, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 SCHEMA_VERSION = "1.0"
 
@@ -38,7 +38,7 @@ Pixel = tuple[float, float]  # x, y in image pixels
 Keypoint = tuple[float, float, Conf]  # x, y in image pixels, confidence
 Side = Literal["near", "far"]
 ShotType = Literal["forehand", "backhand", "smash", "serve", "dropshot", "other"]
-EndReason = Literal["winner", "net", "out"]
+EndReason = Literal["winner", "error", "net", "out", "double_bounce", "fault", "other"]
 
 
 def _check_frames(indices: list[int], n_frames: int) -> None:
@@ -244,6 +244,7 @@ class Rally(Schema):
     server_id: PlayerId | None
     shot_ids: list[int]
     end_reason: EndReason | None
+    winning_side: Side | None
 
     @model_validator(mode="after")
     def _frame_order(self) -> Self:
@@ -269,6 +270,7 @@ class PlayerStats(Schema):
     shot_counts: dict[ShotType, int]
     distance_m: float | None
     mean_position: CourtPoint | None
+    net_time_pct: float | None = Field(ge=0, le=100)  # % of frames with 7 <= y <= 13
 
 
 class Insight(Schema):
@@ -286,3 +288,55 @@ class ReportFile(StageFile):
     def _unique_players(self) -> Self:
         _check_unique([p.player_id for p in self.players], "player_id")
         return self
+
+
+# Cross-file checks
+
+STAGE_FILES: dict[str, type[StageFile]] = {
+    "players.json": PlayersFile,
+    "ball.json": BallFile,
+    "pose.json": PoseFile,
+    "court_coords.json": CourtFile,
+    "shots.json": ShotsFile,
+    "rallies.json": RalliesFile,
+    "report.json": ReportFile,
+}
+
+
+def validate_match(directory: str | Path) -> dict[str, StageFile]:
+    """Validate the stage files in one output directory, alone and against each other.
+
+    Loading a file checks it against its model, including that every player_id is 1-4.
+    Files that don't exist yet are skipped. Raises ValueError listing every problem,
+    otherwise returns the loaded files keyed by file name.
+    """
+    directory = Path(directory)
+    files: dict[str, StageFile] = {}
+    errors: list[str] = []
+    for name, model in STAGE_FILES.items():
+        path = directory / name
+        if not path.exists():
+            continue
+        try:
+            files[name] = model.load(path)
+        except ValidationError as e:
+            errors.append(f"{name}: {e}")
+
+    rallies = files.get("rallies.json")
+    shots = files.get("shots.json")
+    if isinstance(rallies, RalliesFile):
+        if not isinstance(shots, ShotsFile):
+            errors.append("rallies.json: cannot check shot_ids, shots.json is missing or invalid")
+        else:
+            known = {shot.shot_id for shot in shots.shots}
+            for rally in rallies.rallies:
+                missing = sorted(set(rally.shot_ids) - known)
+                if missing:
+                    errors.append(
+                        f"rallies.json: rally {rally.rally_id} has shot_ids {missing} "
+                        "that are not in shots.json"
+                    )
+
+    if errors:
+        raise ValueError("\n".join(errors))
+    return files

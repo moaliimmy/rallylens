@@ -11,6 +11,7 @@ Every pipeline stage writes one JSON file into the output directory. The next st
 - **Players.** `player_id` is 1–4 and stays the same for the whole video. A player who is not found in a frame is left out of that frame's list.
 - **Confidence.** `conf` is always in `[0, 1]`.
 - **No extra keys.** Unknown keys are rejected.
+- **Cross-file checks.** `schemas.validate_match(out_dir)` checks the files in one output directory against each other (see the end of this document).
 
 ## Header (all files)
 
@@ -126,7 +127,20 @@ The ball's pixel position is projected onto the ground plane. While the ball is 
 | `end_frame` | int | Last frame of the rally (`>= start_frame`). |
 | `server_id` | int 1–4 \| null | Player who served; `null` if unknown. |
 | `shot_ids` | list of int | Shots in this rally, in order (ids from shots.json). |
-| `end_reason` | string \| null | How the rally ended: `winner`, `net` or `out`; `null` if unknown. |
+| `end_reason` | string \| null | How the rally ended (values below); `null` if unknown. |
+| `winning_side` | `"near"` \| `"far"` \| null | Side of the court that won the rally; `null` if unknown. |
+
+`end_reason` values:
+
+| Value | Meaning |
+|---|---|
+| `winner` | A legal shot the opponents could not reach or return. |
+| `error` | A player missed or mishit the ball, in a way not covered by the values below. |
+| `net` | The ball went into the net. |
+| `out` | The ball went out, or hit a wall or fence before bouncing in the court. |
+| `double_bounce` | The ball bounced twice on one side before being returned. |
+| `fault` | The serve was a fault. |
+| `other` | Any other ending, e.g. the ball hit a player. |
 
 ## report.json
 
@@ -137,8 +151,16 @@ The ball's pixel position is projected onto the ground plane. While the ball is 
 | `players[].shot_counts` | {shot_type: int} | Number of shots of each type. |
 | `players[].distance_m` | float \| null | Total distance covered in metres. |
 | `players[].mean_position` | {x, y} \| null | Average court position in metres. |
+| `players[].net_time_pct` | float 0–100 \| null | % of the player's court_coords frames within 3 m of the net (7 m ≤ y ≤ 13 m); `null` if the player has none. |
 | `insights` | list | Tactical insights (target: 3–5). |
 | `insights[].text` | string | One-sentence insight shown to the user. |
 | `insights[].metric` | string | Name of the metric behind it, e.g. `"smash_rate"`. |
 | `insights[].value` | float | Value of that metric. |
 | `insights[].evidence_rally_ids` | list of int | Rallies that show the insight (ids from rallies.json). |
+
+## Cross-file checks
+
+`validate_match(out_dir)` in `pipeline/schemas.py` loads every stage file that exists in `out_dir`. Files that haven't been written yet are skipped. It raises `ValueError` listing every problem it finds, and otherwise returns the loaded files keyed by file name. It checks that:
+
+- each file matches its model, which includes every `player_id` (and `server_id`) being 1–4;
+- every `shot_ids` entry in rallies.json exists in shots.json. If rallies.json exists, shots.json must exist too.
