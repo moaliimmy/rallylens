@@ -1,0 +1,32 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.ruff_cache/
+.ipynb_checkpoints/
+
+# Virtual environments
+.venv/
+venv/
+
+# Node
+node_modules/
+frontend/dist/
+npm-debug.log*
+
+# Secrets
+.env
+
+# Videos, frames, model weights (never commit)
+*.mp4
+!tests/data/*.mp4
+*.avi
+frames/
+*.pt
+*.onnx
+
+# Experiment tracking
+wandb/
