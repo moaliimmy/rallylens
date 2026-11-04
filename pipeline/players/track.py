@@ -128,8 +128,15 @@ def track(
     end: int | None = None,
     corners: str | Path | None = None,
     overrides: dict[str, Any] | None = None,
+    stride: int = 1,
 ) -> tuple[PlayersFile, dict[str, float]]:
-    """Run the baseline on frames start..end of a video. Returns (players file, stats)."""
+    """Run the baseline on frames start..end of a video. Returns (players file, stats).
+
+    With stride N only every Nth frame from start is processed; the others get players null
+    (not processed). The tracker then sees a video at fps / N.
+    """
+    if stride < 1:
+        raise ValueError("stride must be >= 1")
     cfg = {**config.load_config("players"), **(overrides or {})}
     meta = read_video_meta(video, start, end)
     h = compute_homography(load_corners(corners or corners_path(video)))
@@ -142,7 +149,12 @@ def track(
     stats = {"detections": 0, "outside_court": 0, "over_max": 0}
     t0 = time.perf_counter()
     t_first = t0  # set after the first frame, which includes model warm-up
+    processed = 0
     for frame in range(meta.start_frame, meta.start_frame + meta.n_frames):
+        if (frame - meta.start_frame) % stride:
+            cap.grab()  # skip without decoding
+            frames.append(PlayersFrame(frame=frame, players=None))
+            continue
         ok, img = cap.read()
         if not ok:
             raise ValueError(f"video ended at frame {frame}")
@@ -168,14 +180,16 @@ def track(
         stats["outside_court"] += len(detections) - len(people)
         stats["over_max"] += max(0, len(people) - cfg["max_players"])
         frames.append(players_frame(frame, people[: cfg["max_players"]], mapper))
+        processed += 1
         if frame == meta.start_frame:
             t_first = time.perf_counter()
     cap.release()
     end_time = time.perf_counter()
     stats.update(
         seconds=round(end_time - t0, 1),
-        # Frames per second after the first frame (decode + detect + track + selection).
-        fps=round((meta.n_frames - 1) / (end_time - t_first), 2) if meta.n_frames > 1 else 0.0,
+        processed_frames=processed,
+        # Processed frames per second after the first (decode + detect + track + selection).
+        fps=round((processed - 1) / (end_time - t_first), 2) if processed > 1 else 0.0,
         id_reassignments=mapper.changes,
     )
     return PlayersFile(video=meta, frames=frames), stats
@@ -192,10 +206,11 @@ def main() -> None:
     )
     parser.add_argument("--model", default=None, help="Override configs/players.yaml model.")
     parser.add_argument("--imgsz", type=int, default=None)
+    parser.add_argument("--stride", type=int, default=1, help="Process every Nth frame.")
     args = parser.parse_args()
 
     overrides = {k: v for k, v in {"model": args.model, "imgsz": args.imgsz}.items() if v}
-    players, stats = track(args.video, args.start, args.end, args.corners, overrides)
+    players, stats = track(args.video, args.start, args.end, args.corners, overrides, args.stride)
     players.save(args.out / "players.json")
     print(f"Wrote {args.out / 'players.json'}")
     for key, value in stats.items():

@@ -2,7 +2,7 @@ import math
 
 import pytest
 
-from pipeline.players.evaluate import average_precision, evaluate, iou
+from pipeline.players.evaluate import average_precision, evaluate, id_changes, iou
 from pipeline.schemas import PlayerBox, PlayersFile, PlayersFrame, VideoMeta
 
 N = 5
@@ -44,7 +44,8 @@ def test_perfect_prediction() -> None:
     for key in ("all", "near", "far"):
         assert m[key]["precision"] == m[key]["recall"] == m[key]["ap50"] == 1
     assert m["exactly_4_pct"] == 100
-    assert m["id_changes"] == {1: 0, 2: 0, 3: 0, 4: 0}
+    assert "id_changes" not in m  # only with identity labels
+    assert id_changes(GT, GT)["id_changes"] == {1: 0, 2: 0, 3: 0, 4: 0}
 
 
 def test_missed_and_false_boxes() -> None:
@@ -62,9 +63,17 @@ def test_missed_and_false_boxes() -> None:
 def test_id_swap_counted_per_player() -> None:
     swap = {1: 2, 2: 1, 3: 3, 4: 4}
     pred = file([frame(0), frame(1), frame(2, ids=swap), frame(3, ids=swap), frame(4, ids=swap)])
+    # In these tests the GT ids are true identities, so GT can serve as identity labels.
+    assert id_changes(pred, GT)["id_changes"] == {1: 1, 2: 1, 3: 0, 4: 0}
+    assert evaluate(pred, GT)["all"]["recall"] == 1  # detection metrics don't depend on IDs
+
+
+def test_unprocessed_pred_frames_skipped() -> None:
+    pred = file(
+        [PlayersFrame(frame=i, players=None) if i % 2 else f for i, f in enumerate(GT.frames)]
+    )
     m = evaluate(pred, GT)
-    assert m["id_changes"] == {1: 1, 2: 1, 3: 0, 4: 0}
-    assert m["all"]["recall"] == 1  # detection metrics don't depend on IDs
+    assert m["frames"] == 3 and m["all"]["recall"] == 1
 
 
 def test_unlabelled_gt_frames_skipped() -> None:

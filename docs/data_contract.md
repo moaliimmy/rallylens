@@ -8,7 +8,7 @@ Every pipeline stage writes one JSON file into the output directory. The next st
 - **Units.** All coordinates are image pixels (origin top-left, x right, y down), except in `court_coords.json`, which uses metres.
 - **Missing values are `null`, never `0`.** A `0` always means a real zero. Nullable keys are still always present.
 - **Frames.** Frame numbers are always absolute, 0-based video frame numbers, in every file. A file can cover part of a video: per-frame files have exactly one entry per frame from `video.start_frame` to `video.start_frame + n_frames - 1`, in order.
-- **Not labelled is not empty.** A per-frame value of `null` (`players`, `poses`, ball `visible`) means the frame has no labels or wasn't processed. An empty list or `visible: false` means it was looked at and nothing was there. Ground-truth files need this for frames the dataset doesn't label.
+- **Not labelled is not empty.** A per-frame value of `null` (`players`, `poses`, ball `visible`, court `players`) means the frame has no labels or wasn't processed. An empty list or `visible: false` means it was looked at and nothing was there. Ground-truth files need this for frames the dataset doesn't label.
 - **Players.** `player_id` is 1–4 and stays the same for the whole video. A player who is not found in a frame is left out of that frame's list.
 - **Confidence.** `conf` is always in `[0, 1]`.
 - **No extra keys.** Unknown keys are rejected.
@@ -98,7 +98,7 @@ The origin is the far-left corner. `y` grows towards the camera, the same direct
 | `image_corners` | 4 × [x, y] | Clicked court corners in pixels, ordered far-left, far-right, near-right, near-left. They map to (0,0), (10,0), (10,20), (0,20). |
 | `frames` | list | One entry per frame. |
 | `frames[].frame` | int | Frame index. |
-| `frames[].players` | list | Foot positions of the players present this frame. |
+| `frames[].players` | list \| null | Foot positions of the players present this frame; `null` if the frame wasn't processed (e.g. skipped with `--stride`). |
 | `frames[].players[].player_id` | int 1–4 | Player identity. |
 | `frames[].players[].x`, `y` | float | Foot position in metres (bottom-centre of the bbox, projected through H). |
 | `frames[].ball` | {x, y} \| null | Ball position in metres; `null` when ball.json has no position. |
