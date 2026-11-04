@@ -91,6 +91,7 @@ class PlayerBox(Schema):
     bbox: tuple[float, float, float, float]  # x1, y1, x2, y2 in pixels
     conf: Conf
     side: Side
+    held: bool = False  # last known box carried forward because the tracker lost the player
 
 
 class PlayersFrame(Schema):
@@ -188,6 +189,7 @@ class CourtPlayer(Schema):
     player_id: PlayerId
     x: float
     y: float
+    held: bool = False  # from a held player box (last known position)
 
 
 class CourtFrame(Schema):

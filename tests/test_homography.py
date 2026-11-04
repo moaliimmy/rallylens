@@ -34,10 +34,18 @@ def test_perspective_corners_and_round_trip() -> None:
 
 def test_inside_court_margin() -> None:
     assert inside_court((5, 10))
-    assert inside_court((-0.9, 20.9), margin_m=1.0)
-    assert not inside_court((-1.1, 10), margin_m=1.0)
-    assert not inside_court((5, 21.5), margin_m=1.0)
-    assert not inside_court((-0.5, 10), margin_m=0.0)
+    assert inside_court((-0.9, 20.9), side_margin_m=1.0)
+    assert not inside_court((-1.1, 10), side_margin_m=1.0)
+    assert not inside_court((5, 21.5), side_margin_m=1.0)
+    assert not inside_court((-0.5, 10), side_margin_m=0.0)
+
+
+def test_inside_court_separate_side_and_end_margins() -> None:
+    # A side-glass reflection ~0.5 m outside the side line is dropped...
+    assert not inside_court((-0.5, 15), side_margin_m=0.3, end_margin_m=1.5)
+    # ...while a player 1.2 m behind the baseline is kept.
+    assert inside_court((5, 21.2), side_margin_m=0.3, end_margin_m=1.5)
+    assert inside_court((10.2, -1.4), side_margin_m=0.3, end_margin_m=1.5)
 
 
 def test_foot_point_is_bottom_centre() -> None:

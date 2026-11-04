@@ -5,5 +5,9 @@ conf: 0.25  # detection confidence threshold
 iou: 0.7  # NMS IoU threshold
 device: cpu
 tracker: bytetrack.yaml  # Ultralytics built-in ByteTrack config
-max_players: 4
-court_margin_m: 1.0  # foot points up to this far outside the court lines still count
+court_side_margin_m: 0.3  # foot points this far outside the side lines still count (small: drops side-glass reflections)
+court_end_margin_m: 1.5  # ... and this far behind the baselines (players play deep)
+hold_s: 1.0  # a lost player's last box is carried forward (held) for up to this long
+reassoc_max_dist_m: 2.0  # a new track takes a missing player's ID only if this close to their last position, same side
+release_s: 3.0  # after a player has been missing this long, a new track may take their ID by slot, at any distance
+dup_dist_m: 0.5  # a new track this close to a tracked player is a duplicate of them, not a 5th person

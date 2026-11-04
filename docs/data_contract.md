@@ -38,6 +38,7 @@ Every pipeline stage writes one JSON file into the output directory. The next st
 | `players[].bbox` | [x1, y1, x2, y2] | Bounding box corners in pixels (top-left, bottom-right). |
 | `players[].conf` | float | Detection confidence. |
 | `players[].side` | `"near"` \| `"far"` | Half of the court the player is on, relative to the camera. |
+| `players[].held` | bool | `true` if the tracker lost this player and this is their last known box, carried forward (at most `hold_s`, 1 s by default). Default `false`; always `false` in ground truth. |
 
 ## ball.json
 
@@ -101,6 +102,7 @@ The origin is the far-left corner. `y` grows towards the camera, the same direct
 | `frames[].players` | list \| null | Foot positions of the players present this frame; `null` if the frame wasn't processed (e.g. skipped with `--stride`). |
 | `frames[].players[].player_id` | int 1–4 | Player identity. |
 | `frames[].players[].x`, `y` | float | Foot position in metres (bottom-centre of the bbox, projected through H). |
+| `frames[].players[].held` | bool | Copied from players.json: a held (last known) position, not a new observation. |
 | `frames[].ball` | {x, y} \| null | Ball position in metres; `null` when ball.json has no position. |
 
 The ball's pixel position is projected onto the ground plane. While the ball is in the air this is only an approximation. Positions can fall slightly outside 0–10 × 0–20.
