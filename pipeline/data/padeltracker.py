@@ -39,7 +39,6 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-import cv2
 import ijson
 
 from pipeline import config
@@ -61,6 +60,7 @@ from pipeline.schemas import (
     VideoMeta,
     validate_match,
 )
+from pipeline.video import read_video_meta
 
 
 @dataclass(frozen=True)
@@ -134,25 +134,6 @@ def read_shot_rows(path: Path, start: int, end: int) -> dict[int, str | None]:
             if frame >= start:
                 rows[frame] = row["category"] if row["has_shot"] == "1" else None
     return rows
-
-
-def read_video_meta(path: Path, start: int, end: int) -> VideoMeta:
-    cap = cv2.VideoCapture(str(path))
-    if not cap.isOpened():
-        raise FileNotFoundError(f"cannot open video {path}")
-    total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
-    meta = VideoMeta(
-        path=Path(path).as_posix(),
-        fps=cap.get(cv2.CAP_PROP_FPS),
-        width=int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)),
-        height=int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT)),
-        start_frame=start,
-        n_frames=end - start + 1,
-    )
-    cap.release()
-    if not 0 <= start <= end < total:
-        raise ValueError(f"frame range {start}..{end} is outside the video's {total} frames")
-    return meta
 
 
 def _centre(ann: dict) -> Point:
