@@ -61,6 +61,7 @@ EXAMPLES: list[s.StageFile] = [
                 end_frame=1,
                 shot_type="forehand",
                 conf=0.7,
+                original_label=None,
             )
         ],
     ),
@@ -123,6 +124,33 @@ def test_frames_must_cover_video() -> None:
 def test_inconsistent_ball_state_rejected() -> None:
     with pytest.raises(ValidationError):
         s.BallFrame(frame=0, x=0, y=0, visible=False, conf=None, interpolated=False)
+
+
+def test_unlabelled_ball_frame() -> None:
+    s.BallFrame(frame=0, x=None, y=None, visible=None, conf=None, interpolated=False)
+    with pytest.raises(ValidationError):
+        s.BallFrame(frame=0, x=1, y=1, visible=None, conf=None, interpolated=False)
+
+
+def test_frames_start_at_start_frame() -> None:
+    video = VIDEO.model_copy(update={"start_frame": 100})
+    frames = [s.PlayersFrame(frame=100, players=None), s.PlayersFrame(frame=101, players=[])]
+    s.PlayersFile(video=video, frames=frames)
+    with pytest.raises(ValidationError):
+        s.PlayersFile(video=VIDEO, frames=frames)
+
+
+def test_shot_without_hitter() -> None:
+    s.Shot(
+        shot_id=0,
+        player_id=None,
+        hit_frame=None,
+        start_frame=5,
+        end_frame=9,
+        shot_type="other",
+        conf=1.0,
+        original_label="Dropshot",
+    )
 
 
 def save_examples(directory: Path) -> None:

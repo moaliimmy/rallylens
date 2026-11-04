@@ -7,7 +7,8 @@ Every pipeline stage writes one JSON file into the output directory. The next st
 - **Header.** Every file starts with `schema_version` and `video`.
 - **Units.** All coordinates are image pixels (origin top-left, x right, y down), except in `court_coords.json`, which uses metres.
 - **Missing values are `null`, never `0`.** A `0` always means a real zero. Nullable keys are still always present.
-- **Frames.** Frame indices start at 0. Per-frame files have exactly one entry per video frame, `0 .. n_frames-1`, in order.
+- **Frames.** Frame numbers are always absolute, 0-based video frame numbers, in every file. A file can cover part of a video: per-frame files have exactly one entry per frame from `video.start_frame` to `video.start_frame + n_frames - 1`, in order.
+- **Not labelled is not empty.** A per-frame value of `null` (`players`, `poses`, ball `visible`) means the frame has no labels or wasn't processed. An empty list or `visible: false` means it was looked at and nothing was there. Ground-truth files need this for frames the dataset doesn't label.
 - **Players.** `player_id` is 1–4 and stays the same for the whole video. A player who is not found in a frame is left out of that frame's list.
 - **Confidence.** `conf` is always in `[0, 1]`.
 - **No extra keys.** Unknown keys are rejected.
@@ -17,12 +18,13 @@ Every pipeline stage writes one JSON file into the output directory. The next st
 
 | Field | Type | Meaning |
 |---|---|---|
-| `schema_version` | string | Contract version, currently `"1.0"`. |
+| `schema_version` | string | Contract version, currently `"1.1"`. |
 | `video.path` | string | Path of the input video. |
 | `video.fps` | float | Frames per second. |
 | `video.width` | int | Frame width in pixels. |
 | `video.height` | int | Frame height in pixels. |
-| `video.n_frames` | int | Number of frames in the video. |
+| `video.start_frame` | int | First video frame the file covers (0 for a full video). |
+| `video.n_frames` | int | Number of frames the file covers, from `start_frame`. |
 
 ## players.json
 
@@ -31,7 +33,7 @@ Every pipeline stage writes one JSON file into the output directory. The next st
 | Field | Type | Meaning |
 |---|---|---|
 | `frame` | int | Frame index. |
-| `players` | list | Players detected in this frame (0–4 entries, unique `player_id`). |
+| `players` | list \| null | Players detected in this frame (0–4 entries, unique `player_id`); `null` if the frame isn't labelled. |
 | `players[].player_id` | int 1–4 | Stable player identity. |
 | `players[].bbox` | [x1, y1, x2, y2] | Bounding box corners in pixels (top-left, bottom-right). |
 | `players[].conf` | float | Detection confidence. |
@@ -45,17 +47,18 @@ Every pipeline stage writes one JSON file into the output directory. The next st
 |---|---|---|
 | `frame` | int | Frame index. |
 | `x`, `y` | float \| null | Ball centre in pixels; `null` when there is no position. |
-| `visible` | bool | The detector found the ball in this frame. |
+| `visible` | bool \| null | The ball was found in this frame; `null` if the frame isn't labelled. |
 | `conf` | float \| null | Detector confidence; set only when `visible`. |
 | `interpolated` | bool | `x`, `y` were filled in by the Kalman filter, not detected. |
 
-The three valid states:
+The four valid states:
 
 | State | `visible` | `interpolated` | `x`, `y` | `conf` |
 |---|---|---|---|---|
 | Detected | true | false | set | set |
 | Filled in | false | true | set | null |
-| Unknown | false | false | null | null |
+| Not found | false | false | null | null |
+| Not labelled | null | false | null | null |
 
 ## pose.json
 
@@ -64,7 +67,7 @@ The three valid states:
 | Field | Type | Meaning |
 |---|---|---|
 | `frame` | int | Frame index. |
-| `poses` | list | One entry per player with a pose this frame. |
+| `poses` | list \| null | One entry per player with a pose this frame; `null` if the frame isn't labelled. |
 | `poses[].player_id` | int 1–4 | Same identity as in `players.json`. |
 | `poses[].keypoints` | list of 17 | COCO-17 keypoints, each `[x, y, conf]` in pixels, or `null` if not detected. |
 
@@ -109,12 +112,13 @@ The ball's pixel position is projected onto the ground plane. While the ball is 
 | Field | Type | Meaning |
 |---|---|---|
 | `shot_id` | int | Unique shot id. |
-| `player_id` | int 1–4 | Player who hit the shot. |
-| `hit_frame` | int | Frame of racket–ball contact. |
-| `start_frame` | int | First frame of the stroke (`start_frame <= hit_frame`). |
-| `end_frame` | int | Last frame of the stroke (`hit_frame <= end_frame`). |
+| `player_id` | int 1–4 \| null | Player who hit the shot; `null` if unknown. |
+| `hit_frame` | int \| null | Frame of racket–ball contact; `null` if unknown. |
+| `start_frame` | int | First frame of the stroke (`<= hit_frame` when that is set). |
+| `end_frame` | int | Last frame of the stroke (`>= start_frame`, and `>= hit_frame` when set). |
 | `shot_type` | string | One of `forehand`, `backhand`, `smash`, `serve`, `dropshot`, `other`. |
-| `conf` | float | Classifier confidence for `shot_type`. |
+| `conf` | float | Classifier confidence for `shot_type` (1.0 for ground truth). |
+| `original_label` | string \| null | Ground truth only: the dataset's own label, e.g. `"Dropshot"` for a shot stored as `other`; `null` for predictions. |
 
 ## rallies.json
 
