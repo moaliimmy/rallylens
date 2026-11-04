@@ -30,3 +30,6 @@ frames/
 
 # Experiment tracking
 wandb/
+
+# Personal path overrides
+configs/paths.local.yaml

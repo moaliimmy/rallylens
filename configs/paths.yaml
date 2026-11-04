@@ -1,0 +1,3 @@
+# Shared default paths. To use your own paths, copy this file to
+# configs/paths.local.yaml (gitignored) and edit it there; the local file takes precedence.
+dataset_root: E:/datasets/PadelTracker100
