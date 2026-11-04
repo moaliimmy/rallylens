@@ -33,3 +33,6 @@ wandb/
 
 # Personal path overrides
 configs/paths.local.yaml
+
+# Generated data (converted ground truth, overlays)
+/data/

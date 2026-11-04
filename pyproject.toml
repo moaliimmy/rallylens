@@ -21,6 +21,7 @@ dependencies = [
     "wandb",
     "pyyaml",
     "pydantic>=2",
+    "ijson",
 ]
 
 [project.optional-dependencies]

@@ -8,7 +8,7 @@ from typing import Annotated, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
-SCHEMA_VERSION = "1.0"
+SCHEMA_VERSION = "1.1"
 
 # Keypoint order in pose.json (COCO-17).
 COCO_KEYPOINTS: tuple[str, ...] = (
@@ -41,9 +41,12 @@ ShotType = Literal["forehand", "backhand", "smash", "serve", "dropshot", "other"
 EndReason = Literal["winner", "error", "net", "out", "double_bounce", "fault", "other"]
 
 
-def _check_frames(indices: list[int], n_frames: int) -> None:
-    if indices != list(range(n_frames)):
-        raise ValueError("frames must list every frame 0..n_frames-1 exactly once, in order")
+def _check_frames(indices: list[int], video: "VideoMeta") -> None:
+    first = video.start_frame
+    if indices != list(range(first, first + video.n_frames)):
+        raise ValueError(
+            "frames must list each frame start_frame..start_frame+n_frames-1 once, in order"
+        )
 
 
 def _check_unique(ids: list[int], name: str) -> None:
@@ -60,7 +63,8 @@ class VideoMeta(Schema):
     fps: float = Field(gt=0)
     width: int = Field(gt=0)
     height: int = Field(gt=0)
-    n_frames: int = Field(ge=0)
+    start_frame: int = Field(default=0, ge=0)  # first video frame covered by the file
+    n_frames: int = Field(ge=0)  # number of frames covered, from start_frame
 
 
 class StageFile(Schema):
@@ -91,11 +95,11 @@ class PlayerBox(Schema):
 
 class PlayersFrame(Schema):
     frame: FrameIndex
-    players: list[PlayerBox]
+    players: list[PlayerBox] | None  # null = frame not labelled / not processed
 
     @model_validator(mode="after")
     def _unique_players(self) -> Self:
-        _check_unique([p.player_id for p in self.players], "player_id")
+        _check_unique([p.player_id for p in self.players or []], "player_id")
         return self
 
 
@@ -104,7 +108,7 @@ class PlayersFile(StageFile):
 
     @model_validator(mode="after")
     def _covers_video(self) -> Self:
-        _check_frames([f.frame for f in self.frames], self.video.n_frames)
+        _check_frames([f.frame for f in self.frames], self.video)
         return self
 
 
@@ -115,7 +119,7 @@ class BallFrame(Schema):
     frame: FrameIndex
     x: float | None
     y: float | None
-    visible: bool
+    visible: bool | None  # null = frame not labelled / not processed
     conf: Conf | None
     interpolated: bool
 
@@ -123,6 +127,10 @@ class BallFrame(Schema):
     def _consistent(self) -> Self:
         if (self.x is None) != (self.y is None):
             raise ValueError("x and y must both be set or both be null")
+        if self.visible is None:
+            if self.x is not None or self.conf is not None or self.interpolated:
+                raise ValueError("an unlabelled frame needs x, y, conf null and interpolated false")
+            return self
         if self.visible and self.interpolated:
             raise ValueError("a ball cannot be both visible and interpolated")
         if (self.visible or self.interpolated) != (self.x is not None):
@@ -137,7 +145,7 @@ class BallFile(StageFile):
 
     @model_validator(mode="after")
     def _covers_video(self) -> Self:
-        _check_frames([f.frame for f in self.frames], self.video.n_frames)
+        _check_frames([f.frame for f in self.frames], self.video)
         return self
 
 
@@ -151,11 +159,11 @@ class PlayerPose(Schema):
 
 class PoseFrame(Schema):
     frame: FrameIndex
-    poses: list[PlayerPose]
+    poses: list[PlayerPose] | None  # null = frame not labelled / not processed
 
     @model_validator(mode="after")
     def _unique_players(self) -> Self:
-        _check_unique([p.player_id for p in self.poses], "player_id")
+        _check_unique([p.player_id for p in self.poses or []], "player_id")
         return self
 
 
@@ -164,7 +172,7 @@ class PoseFile(StageFile):
 
     @model_validator(mode="after")
     def _covers_video(self) -> Self:
-        _check_frames([f.frame for f in self.frames], self.video.n_frames)
+        _check_frames([f.frame for f in self.frames], self.video)
         return self
 
 
@@ -202,7 +210,7 @@ class CourtFile(StageFile):
 
     @model_validator(mode="after")
     def _covers_video(self) -> Self:
-        _check_frames([f.frame for f in self.frames], self.video.n_frames)
+        _check_frames([f.frame for f in self.frames], self.video)
         return self
 
 
@@ -211,16 +219,19 @@ class CourtFile(StageFile):
 
 class Shot(Schema):
     shot_id: int = Field(ge=0)
-    player_id: PlayerId
-    hit_frame: FrameIndex
+    player_id: PlayerId | None
+    hit_frame: FrameIndex | None
     start_frame: FrameIndex
     end_frame: FrameIndex
     shot_type: ShotType
     conf: Conf
+    original_label: str | None  # dataset label for ground truth, null for predictions
 
     @model_validator(mode="after")
     def _frame_order(self) -> Self:
-        if not self.start_frame <= self.hit_frame <= self.end_frame:
+        if self.start_frame > self.end_frame:
+            raise ValueError("need start_frame <= end_frame")
+        if self.hit_frame is not None and not self.start_frame <= self.hit_frame <= self.end_frame:
             raise ValueError("need start_frame <= hit_frame <= end_frame")
         return self
 
