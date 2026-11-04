@@ -36,3 +36,6 @@ configs/paths.local.yaml
 
 # Generated data (converted ground truth, overlays)
 /data/
+
+# Model weights
+/models/

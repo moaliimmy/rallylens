@@ -22,6 +22,7 @@ dependencies = [
     "pyyaml",
     "pydantic>=2",
     "ijson",
+    "lap",  # needed by Ultralytics ByteTrack
 ]
 
 [project.optional-dependencies]

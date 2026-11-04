@@ -1,4 +1,4 @@
-"""Load path settings from configs/paths.yaml, overridden by configs/paths.local.yaml."""
+"""Load settings from configs/: paths.yaml (overridden by paths.local.yaml) and per-stage YAMLs."""
 
 from pathlib import Path
 from typing import Any
@@ -19,5 +19,16 @@ def load_paths(config_dir: str | Path = CONFIG_DIR) -> dict[str, Any]:
     return paths
 
 
+def path(key: str, config_dir: str | Path = CONFIG_DIR) -> Path:
+    """A path from paths.yaml; relative paths are resolved against the repo root."""
+    p = Path(load_paths(config_dir)[key])
+    return p if p.is_absolute() else REPO_ROOT / p
+
+
 def dataset_root(config_dir: str | Path = CONFIG_DIR) -> Path:
-    return Path(load_paths(config_dir)["dataset_root"])
+    return path("dataset_root", config_dir)
+
+
+def load_config(name: str, config_dir: str | Path = CONFIG_DIR) -> dict[str, Any]:
+    """Read configs/<name>.yaml, e.g. load_config("players")."""
+    return yaml.safe_load((Path(config_dir) / f"{name}.yaml").read_text(encoding="utf-8"))

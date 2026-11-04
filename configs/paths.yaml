@@ -1,3 +1,6 @@
 # Shared default paths. To use your own paths, copy this file to
 # configs/paths.local.yaml (gitignored) and edit it there; the local file takes precedence.
 dataset_root: E:/datasets/PadelTracker100
+# Relative paths are relative to the repo root.
+court_dir: configs/court  # court corners per video, from scripts/pick_corners.py
+weights_dir: models  # downloaded / trained model weights (gitignored)

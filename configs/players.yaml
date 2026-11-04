@@ -1,0 +1,9 @@
+# Player detection + tracking baseline (pipeline/players/track.py). Pretrained, no training.
+model: yolo11n.pt  # file name in weights_dir; downloaded by Ultralytics if missing
+imgsz: 1280
+conf: 0.25  # detection confidence threshold
+iou: 0.7  # NMS IoU threshold
+device: cpu
+tracker: bytetrack.yaml  # Ultralytics built-in ByteTrack config
+max_players: 4
+court_margin_m: 1.0  # foot points up to this far outside the court lines still count
