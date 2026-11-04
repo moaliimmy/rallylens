@@ -24,9 +24,10 @@ Rules (the dataset has no player IDs, hit frames or hitters, so some are derived
   position. Frames after the match's last ball-labelled frame are unlabelled.
 - Shots: a run of consecutive frames with the same class is one shot. Dropshot is stored
   as other; original_label keeps the dataset label. hit_frame and player_id are the
-  (frame, player) with the smallest wrist-to-ball distance in the run, or null when no
-  frame has both a ball and a wrist. shots.json is only written when the whole range is
-  inside the shot-labelled frames.
+  (frame, player) with the smallest wrist-to-ball distance in the run, counting only
+  distances up to HITTER_MAX_DIST x that player's bbox height in that frame. Both are null
+  when no frame in the run has a ball that close to a wrist. shots.json is only written
+  when the whole range is inside the shot-labelled frames.
 """
 
 import csv
@@ -76,6 +77,8 @@ MATCHES: dict[str, MatchInfo] = {
 }
 
 WRISTS = (COCO_KEYPOINTS.index("left_wrist"), COCO_KEYPOINTS.index("right_wrist"))
+# A wrist further than this x the player's bbox height from the ball can't be the hitter.
+HITTER_MAX_DIST = 0.5
 SHOT_TYPES: dict[str, ShotType] = {
     "Serve": "serve",
     "Forehand": "forehand",
@@ -278,17 +281,24 @@ def _runs(frames: range, rows: dict[int, str | None]) -> Iterator[tuple[str, int
 
 
 def _hitter(
-    first: int, last: int, ball: dict[int, Point], wrists: dict[int, dict[int, list[Point]]]
+    first: int,
+    last: int,
+    ball: dict[int, Point],
+    wrists: dict[int, dict[int, tuple[list[Point], float]]],
 ) -> tuple[int | None, int | None]:
-    """(hit_frame, player_id) with the smallest wrist-to-ball distance in first..last."""
+    """(hit_frame, player_id) with the smallest wrist-to-ball distance in first..last.
+
+    wrists[frame][player_id] = (wrist points, bbox height). Distances above
+    HITTER_MAX_DIST x bbox height are ignored.
+    """
     best: tuple[float, int, int] | None = None
     for frame in range(first, last + 1):
         if frame not in ball:
             continue
-        for pid, points in wrists.get(frame, {}).items():
+        for pid, (points, height) in wrists.get(frame, {}).items():
             for p in points:
                 d = _dist(p, ball[frame])
-                if best is None or d < best[0]:
+                if d <= HITTER_MAX_DIST * height and (best is None or d < best[0]):
                     best = (d, frame, pid)
     return (best[1], best[2]) if best else (None, None)
 
@@ -297,12 +307,21 @@ def _shots(
     frames: range,
     rows: dict[int, str | None],
     ball_frames: list[BallFrame],
+    players_frames: list[PlayersFrame],
     pose_frames: list[PoseFrame],
 ) -> list[Shot]:
     ball = {b.frame: (b.x, b.y) for b in ball_frames if b.visible}
+    heights = {
+        f.frame: {b.player_id: b.bbox[3] - b.bbox[1] for b in f.players}
+        for f in players_frames
+        if f.players
+    }
     wrists = {
         p.frame: {
-            pose.player_id: [pose.keypoints[i][:2] for i in WRISTS if pose.keypoints[i]]
+            pose.player_id: (
+                [pose.keypoints[i][:2] for i in WRISTS if pose.keypoints[i]],
+                heights[p.frame][pose.player_id],
+            )
             for pose in p.poses
         }
         for p in pose_frames
@@ -353,7 +372,7 @@ def convert_labels(
         )
         return gt
     rows = read_shot_rows(label_path(labels_dir, match, "shots"), start, end)
-    shots = _shots(frames, rows, ball_frames, pose_frames)
+    shots = _shots(frames, rows, ball_frames, players_frames, pose_frames)
     gt.files["shots.json"] = ShotsFile(video=video, shots=shots)
     stats["shots"] = len(shots)
     stats["shots_without_hitter"] = sum(1 for s in shots if s.player_id is None)

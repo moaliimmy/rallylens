@@ -9,6 +9,11 @@
 Both cover frames 0-20,099, the only range where ball, pose and shot labels all exist
 (docs/dataset.md). Ranges are inclusive [start, end] video frames.
 
+- train_extra: each match's ball- and pose-labelled frames after that range, from a 3-second
+  gap after the test block (frame 20,190) to the last ball-labelled frame (FinalF 45,933,
+  FinalM 21,472). Extra training data for ball, pose and player models only: these frames
+  have no shot labels. In the cross-match split only the training match's block is used.
+
 Don't use test blocks until final evaluation (CLAUDE.md).
 
 `python -m pipeline.data.splits` writes configs/splits.yaml.
@@ -19,6 +24,7 @@ from pathlib import Path
 import yaml
 
 from pipeline.config import CONFIG_DIR
+from pipeline.data.padeltracker import MATCHES
 
 MATCH_NAMES = ("FinalF_1", "FinalM_1")
 FRAME_RANGE = (0, 20_099)
@@ -51,6 +57,13 @@ def time_block_split(
     return time_blocks(first, last, {"train": 0.70, "val": 0.15, "test": 0.15}, gap_frames)
 
 
+def train_extra_block(
+    match: str, last: int = FRAME_RANGE[1], gap_frames: int = GAP_FRAMES
+) -> Block:
+    """Ball+pose-labelled frames after `last`, starting gap_frames after it."""
+    return [last + 1 + gap_frames, MATCHES[match].last_ball_frame]
+
+
 def cross_match_split(
     train_match: str,
     test_match: str,
@@ -66,6 +79,7 @@ def cross_match_split(
         "train": {train_match: blocks["train"]},
         "val": {train_match: blocks["val"]},
         "test": {test_match: [first, last]},
+        "train_extra": {train_match: train_extra_block(train_match, last, gap_frames)},
     }
 
 
@@ -74,7 +88,9 @@ def all_splits() -> dict:
     return {
         "frame_range": list(FRAME_RANGE),
         "gap_frames": GAP_FRAMES,
-        "time_block": {m: time_block_split() for m in MATCH_NAMES},
+        "time_block": {
+            m: {**time_block_split(), "train_extra": train_extra_block(m)} for m in MATCH_NAMES
+        },
         "cross_match": {
             f"{a}_to_{b}": cross_match_split(a, b),
             f"{b}_to_{a}": cross_match_split(b, a),
