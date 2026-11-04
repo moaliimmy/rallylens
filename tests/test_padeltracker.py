@@ -114,3 +114,15 @@ def test_ball_unlabelled_after_last_labelled_frame(tmp_path) -> None:
     visible = [f.visible for f in gt.files["ball.json"].frames]
     assert visible == [True, True, None, None]
     assert "shots.json" not in gt.files and gt.notes
+
+
+def test_no_hitter_when_ball_far_from_every_wrist(tmp_path) -> None:
+    synthetic_labels(tmp_path / "labels")
+    # Mid-court ball: >0.5 x bbox height from every wrist (near 200 px, far 100 px tall).
+    write_coco(
+        tmp_path / "labels" / "2022_BCN_FinalM_1_ball.json", {f: [ball(960, 540)] for f in FRAMES}
+    )
+    gt = convert_labels("FinalM_1", 320, 392, tmp_path / "labels", video(320, 392))
+    (shot,) = gt.files["shots.json"].shots
+    assert shot.player_id is None and shot.hit_frame is None
+    assert gt.stats["shots_without_hitter"] == 1

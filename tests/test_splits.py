@@ -27,3 +27,12 @@ def test_cross_match_never_mixes_matches() -> None:
 def test_committed_splits_file_is_up_to_date() -> None:
     committed = yaml.safe_load((CONFIG_DIR / "splits.yaml").read_text(encoding="utf-8"))
     assert committed == all_splits()
+
+
+def test_train_extra_after_test_with_gap() -> None:
+    splits = all_splits()
+    for match, last_ball in (("FinalF_1", 45_933), ("FinalM_1", 21_472)):
+        blocks = splits["time_block"][match]
+        assert blocks["train_extra"] == [blocks["test"][1] + 1 + GAP_FRAMES, last_ball]
+    cross = splits["cross_match"]["FinalF_1_to_FinalM_1"]
+    assert set(cross["train_extra"]) == {"FinalF_1"}  # never the test match

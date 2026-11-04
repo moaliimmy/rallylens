@@ -7,10 +7,12 @@ time_block:
     train: [0, 13943]
     val: [14034, 17021]
     test: [17112, 20099]
+    train_extra: [20190, 45933]
   FinalM_1:
     train: [0, 13943]
     val: [14034, 17021]
     test: [17112, 20099]
+    train_extra: [20190, 21472]
 cross_match:
   FinalF_1_to_FinalM_1:
     train:
@@ -19,6 +21,8 @@ cross_match:
       FinalF_1: [17098, 20099]
     test:
       FinalM_1: [0, 20099]
+    train_extra:
+      FinalF_1: [20190, 45933]
   FinalM_1_to_FinalF_1:
     train:
       FinalM_1: [0, 17007]
@@ -26,3 +30,5 @@ cross_match:
       FinalM_1: [17098, 20099]
     test:
       FinalF_1: [0, 20099]
+    train_extra:
+      FinalM_1: [20190, 21472]

@@ -30,8 +30,8 @@ SKELETON = [
         ("left_eye", "left_ear"), ("right_eye", "right_ear"),
     ]
 ]  # fmt: skip
-# BGR colour per player ID.
-COLOURS = {1: (60, 180, 255), 2: (0, 120, 255), 3: (255, 160, 60), 4: (255, 60, 160)}
+# BGR colour per player ID; none of them blue, so all stay readable on the blue court.
+COLOURS = {1: (60, 180, 255), 2: (0, 120, 255), 3: (80, 230, 80), 4: (255, 60, 160)}
 BALL = (0, 255, 255)
 
 
@@ -80,7 +80,9 @@ def main() -> None:
             colour = COLOURS[box.player_id]
             cv2.rectangle(img, (x1, y1), (x2, y2), colour, 2)
             label = f"P{box.player_id} {box.side}"
-            cv2.putText(img, label, (x1, y1 - 8), cv2.FONT_HERSHEY_SIMPLEX, 0.7, colour, 2)
+            (tw, th), _ = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, 0.7, 2)
+            cv2.rectangle(img, (x1, y1 - th - 14), (x1 + tw + 6, y1 - 2), (0, 0, 0), -1)
+            cv2.putText(img, label, (x1 + 3, y1 - 8), cv2.FONT_HERSHEY_SIMPLEX, 0.7, colour, 2)
         ball = balls_at.get(frame)
         if ball is not None and ball.x is not None:
             cv2.circle(img, (round(ball.x), round(ball.y)), 10, BALL, 2, cv2.LINE_AA)
