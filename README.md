@@ -26,5 +26,7 @@ The default `torch` install runs on CPU only, which is fine because training run
 ```powershell
 ruff check . ; ruff format .                        # lint + format
 pytest -q                                           # tests
-python -m pipeline.run --video <path> --out <dir>   # run pipeline (stub)
+python -m pipeline.run --video <path> --out <dir>   # run pipeline
 ```
+
+`pipeline.run` currently runs players → pose → court and writes `overlay.mp4`, a top-down `court.mp4` and `heatmap_P<id>.png` per player. Useful options: `--start/--end` (frame range), `--stride N` (every Nth frame), `--stages players,pose,court,render`, and `--use-gt-ball` / `--use-gt-shots` to use PadelTracker100 ground truth while those stages are still stubs. It needs court corners for the video first: `python scripts/pick_corners.py --video <path>`.

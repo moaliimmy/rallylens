@@ -1,0 +1,8 @@
+# Pose baseline (pipeline/pose/estimate.py): pretrained YOLO-Pose on crops around each
+# tracked player box. No training.
+model: yolo11n-pose.pt  # file name in weights_dir; downloaded by Ultralytics if missing
+imgsz: 320  # crops are small (far players ~60x130 px), so a small input size is enough
+conf: 0.25  # person detection threshold inside a crop
+device: cpu
+crop_pad: 0.15  # crop = player box grown by this fraction of its size on every side
+min_kpt_conf: 0.3  # keypoints below this confidence are written as null

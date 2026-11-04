@@ -6,19 +6,20 @@
   frames, and separately for near and far. GT boxes are split by their GT side,
   predictions by their predicted side.
 - Exactly 4: the % of frames where the prediction has exactly 4 players.
-- ID changes: GT IDs are positional (they swap when partners cross), so GT people are first
-  linked frame to frame by IoU (Hungarian matching). For each linked GT person, an ID change
-  is counted whenever the predicted ID matched to them differs from the last one matched.
-  The result is keyed by the person's GT ID in the first frame they appear.
+- ID changes (id_changes): needs identity labels, a players.json whose player_id values are
+  true identities (hand-labelled; unlabelled frames null). The converted PadelTracker100 GT
+  can't be used: its IDs are positional and swap when partners cross. For each identity,
+  an ID change is counted whenever the predicted ID matched to it (IoU >= iou_threshold)
+  differs from the last one matched.
 
-Frames whose GT players are null (unlabelled) are skipped.
+Frames whose GT players are null (unlabelled) or whose predicted players are null (not
+processed, e.g. skipped by --stride) are skipped.
 """
 
 from collections import defaultdict
 from dataclasses import dataclass, field
 
 import numpy as np
-from scipy.optimize import linear_sum_assignment
 
 from pipeline.schemas import PlayerBox, PlayersFile
 
@@ -89,46 +90,25 @@ class _Counts:
         }
 
 
-def _link_gt_people(frames: list[tuple[int, list[PlayerBox]]]) -> list[list[int]]:
-    """Person index for each GT box, linking boxes across consecutive frames by IoU."""
-    people: list[list[int]] = []
-    prev_boxes: list[PlayerBox] = []
-    prev_people: list[int] = []
-    next_person = 0
-    for _, gts in frames:
-        current = [-1] * len(gts)
-        if prev_boxes and gts:
-            cost = np.array([[1 - iou(p.bbox, g.bbox) for g in gts] for p in prev_boxes])
-            for r, c in zip(*linear_sum_assignment(cost), strict=True):
-                if cost[r, c] < 1:  # some overlap
-                    current[c] = prev_people[r]
-        for j, person in enumerate(current):
-            if person < 0:
-                current[j] = next_person
-                next_person += 1
-        people.append(current)
-        prev_boxes, prev_people = gts, current
-    return people
+def _labelled_frames(pred: PlayersFile, gt: PlayersFile):
+    """(frame, preds, gts) for frames labelled in gt and processed in pred."""
+    pred_at = {f.frame: f.players for f in pred.frames}
+    for f in gt.frames:
+        preds = pred_at.get(f.frame)
+        if f.players is not None and preds is not None:
+            yield f.frame, preds, f.players
 
 
 def evaluate(pred: PlayersFile, gt: PlayersFile, iou_threshold: float = 0.5) -> dict:
-    pred_at = {f.frame: f.players or [] for f in pred.frames}
-    gt_frames = [(f.frame, f.players) for f in gt.frames if f.players is not None]
+    """Detection metrics (see the module docstring)."""
     counts = {"all": _Counts(), "near": _Counts(), "far": _Counts()}
-    exactly_four = 0
-    person_ids = _link_gt_people(gt_frames)
-    last_pred_id: dict[int, int] = {}
-    changes: dict[int, int] = defaultdict(int)
-    first_gt_id: dict[int, int] = {}
-
-    for (frame, gts), people in zip(gt_frames, person_ids, strict=True):
-        preds = pred_at.get(frame, [])
+    frames = exactly_four = 0
+    for _, preds, gts in _labelled_frames(pred, gt):
+        frames += 1
         exactly_four += len(preds) == 4
         for g in gts:
             counts["all"].n_gt += 1
             counts[g.side].n_gt += 1
-        for g, person in zip(gts, people, strict=True):
-            first_gt_id.setdefault(person, g.player_id)
         for i, j in match_frame(preds, gts, iou_threshold):
             p = preds[i]
             hit = j is not None
@@ -137,19 +117,24 @@ def evaluate(pred: PlayersFile, gt: PlayersFile, iou_threshold: float = 0.5) -> 
                 c.scored.append((p.conf, hit))
                 c.tp += hit
                 c.fp += not hit
-            if hit:
-                person = people[j]
-                if person in last_pred_id and last_pred_id[person] != p.player_id:
-                    changes[person] += 1
-                last_pred_id[person] = p.player_id
-
-    id_changes: dict[int, int] = defaultdict(int)
-    for person, gt_id in first_gt_id.items():
-        id_changes[gt_id] += changes.get(person, 0)
     return {
-        "frames": len(gt_frames),
+        "frames": frames,
         **{key: c.metrics() for key, c in counts.items()},
-        "exactly_4_pct": 100 * exactly_four / len(gt_frames) if gt_frames else float("nan"),
-        "id_changes": dict(sorted(id_changes.items())),
-        "gt_people_linked": len(first_gt_id),
+        "exactly_4_pct": 100 * exactly_four / frames if frames else float("nan"),
     }
+
+
+def id_changes(pred: PlayersFile, identity: PlayersFile, iou_threshold: float = 0.5) -> dict:
+    """ID changes per true identity, against hand-labelled identity labels."""
+    last: dict[int, int] = {}
+    changes: dict[int, int] = defaultdict(int)
+    frames = 0
+    for _, preds, gts in _labelled_frames(pred, identity):
+        frames += 1
+        for i, j in match_frame(preds, gts, iou_threshold):
+            if j is None:
+                continue
+            person, pid = gts[j].player_id, preds[i].player_id
+            changes[person] += person in last and last[person] != pid
+            last[person] = pid
+    return {"frames": frames, "id_changes": {p: changes[p] for p in sorted(last)}}

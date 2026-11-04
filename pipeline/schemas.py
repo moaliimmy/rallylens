@@ -192,12 +192,12 @@ class CourtPlayer(Schema):
 
 class CourtFrame(Schema):
     frame: FrameIndex
-    players: list[CourtPlayer]
+    players: list[CourtPlayer] | None  # null = frame not processed
     ball: CourtPoint | None
 
     @model_validator(mode="after")
     def _unique_players(self) -> Self:
-        _check_unique([p.player_id for p in self.players], "player_id")
+        _check_unique([p.player_id for p in self.players or []], "player_id")
         return self
 
 
