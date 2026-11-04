@@ -26,6 +26,7 @@ pipeline/ (Python package) · notebooks/ (Kaggle/Colab training only, import fro
 - Every model gets a simple baseline before the complex version.
 - Dataset split is by match/rally, never by random frame. Don't touch the test split until final evaluation.
 - Keep changes small and explain what you changed. Ask before adding new heavy dependencies.
+- Always create new branches from an up-to-date main (git checkout main && git pull first).
 
 ## Commands
 - Lint: `ruff check . && ruff format .`
