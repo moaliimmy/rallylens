@@ -12,15 +12,11 @@ Usage: python -m pipeline.pose.estimate --video VIDEO --players DIR/players.json
 """
 
 import argparse
-import time
 from pathlib import Path
 from typing import Any
 
-import cv2
-
-from pipeline import config
 from pipeline.players.evaluate import iou
-from pipeline.schemas import Keypoint, PlayerPose, PlayersFile, PoseFile, PoseFrame
+from pipeline.schemas import Keypoint, PlayersFile, PoseFile
 
 BBox = tuple[float, float, float, float]
 
@@ -65,65 +61,26 @@ def load_model(name: str, weights_dir: Path):
 
 def estimate(
     video: str | Path, players: PlayersFile, overrides: dict[str, Any] | None = None
-) -> tuple[PoseFile, dict[str, float]]:
-    """Run YOLO-Pose on every processed frame of players.json. Returns (pose file, stats)."""
-    cfg = {**config.load_config("pose"), **(overrides or {})}
-    model = load_model(cfg["model"], config.path("weights_dir"))
+) -> tuple[PoseFile, dict[str, Any]]:
+    """Run YOLO-Pose on every processed frame of players.json. Returns (pose file, stats).
+
+    A thin wrapper over PoseStage and the runner, replaying players.json frame by frame.
+    """
+    from pipeline.pose.stage import PoseStage
+    from pipeline.runner import JsonFileSink, Runner
+    from pipeline.sources import VideoFileSource
+    from pipeline.stage import ReplayStage
+
     meta = players.video
-    cap = cv2.VideoCapture(str(video))
-    cap.set(cv2.CAP_PROP_POS_FRAMES, meta.start_frame)
-    frames: list[PoseFrame] = []
-    stats = {"players": 0, "no_person_in_crop": 0}
-    processed = 0
-    t0 = time.perf_counter()
-    t_first = t0
-    for pf in players.frames:
-        if pf.players is None:
-            cap.grab()
-            frames.append(PoseFrame(frame=pf.frame, poses=None))
-            continue
-        ok, img = cap.read()
-        if not ok:
-            raise ValueError(f"video ended at frame {pf.frame}")
-        crops = [crop_box(b.bbox, meta.width, meta.height, cfg["crop_pad"]) for b in pf.players]
-        results = (
-            model.predict(
-                [img[y1:y2, x1:x2] for x1, y1, x2, y2 in crops],
-                imgsz=cfg["imgsz"],
-                conf=cfg["conf"],
-                classes=[0],
-                device=cfg["device"],
-                verbose=False,
-            )
-            if crops
-            else []
-        )
-        poses = []
-        for box, (x1, y1, _, _), result in zip(pf.players, crops, results, strict=True):
-            target = (box.bbox[0] - x1, box.bbox[1] - y1, box.bbox[2] - x1, box.bbox[3] - y1)
-            i = pick_person([tuple(b) for b in result.boxes.xyxy.tolist()], target)
-            if i is None or result.keypoints is None:
-                stats["no_person_in_crop"] += 1
-                kps = [None] * 17
-            else:
-                kp = result.keypoints
-                kps = to_keypoints(
-                    kp.xy[i].tolist(), kp.conf[i].tolist(), (x1, y1), cfg["min_kpt_conf"]
-                )
-            poses.append(PlayerPose(player_id=box.player_id, keypoints=kps))
-        stats["players"] += len(poses)
-        frames.append(PoseFrame(frame=pf.frame, poses=poses))
-        processed += 1
-        if processed == 1:
-            t_first = time.perf_counter()
-    cap.release()
-    end_time = time.perf_counter()
-    stats.update(
-        seconds=round(end_time - t0, 1),
-        processed_frames=processed,
-        fps=round((processed - 1) / (end_time - t_first), 2) if processed > 1 else 0.0,
-    )
-    return PoseFile(video=meta, frames=frames), stats
+    only = {f.frame for f in players.frames if f.players is not None}
+    end = meta.start_frame + meta.n_frames - 1
+    source = VideoFileSource(video, meta.start_frame, end, only=only)
+    sink = JsonFileSink(video=meta)
+    stages = [ReplayStage("players", players), PoseStage()]
+    report = Runner(source, stages, [sink], {"pose": overrides or {}}).run()
+    stats = dict(report["stages"]["pose"])
+    stats.update(seconds=report["seconds"], processed_frames=report["frames"], fps=report["fps"])
+    return sink.files["pose.json"], stats
 
 
 def main() -> None:

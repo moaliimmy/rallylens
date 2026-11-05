@@ -1,16 +1,23 @@
-"""Run the RallyLens pipeline on one video.
+"""Run the RallyLens pipeline on one video, or live on a stream.
 
-Implemented: players -> pose -> court, then rendering (overlay.mp4 on the video, court.mp4
-top-down, heatmap_P<id>.png per player). Ball and shots are stubs: with --use-gt-ball /
---use-gt-shots, ground truth converted from PadelTracker100 is used instead (the match is
-taken from the video name, e.g. 2022_BCN_FinalF_1_sample.mp4 -> FinalF_1, or --match).
-Rallies and tactics are not implemented yet.
+The pipeline is frame-by-frame: a frame source (pipeline/sources.py) feeds each frame
+through the stages in order (pipeline/stage.py, pipeline/runner.py), and sinks receive the
+per-frame results.
 
-With --stride N only every Nth frame is processed; the other frames are null in the output
-files and are left out of the videos (which then play at fps / N).
+Offline (--video): players -> pose -> court, written as our contract files, then rendering
+(overlay.mp4 on the video, court.mp4 top-down, heatmap_P<id>.png per player). Ball and
+shots are stubs: with --use-gt-ball / --use-gt-shots, ground truth converted from
+PadelTracker100 is used instead (the match is taken from the video name, e.g.
+2022_BCN_FinalF_1_sample.mp4 -> FinalF_1, or --match). Rallies and tactics are not
+implemented yet. With --stride N only every Nth frame is processed; the other frames are
+null in the output files and are left out of the videos (which then play at fps / N).
+
+Live (--live URL|INDEX): players + court on an RTSP/HTTP stream, a webcam index or a video
+file played as a stream; prints fps once per second. Needs --corners.
 
 Usage: python -m pipeline.run --video VIDEO --out DIR [--start 0] [--end 406] [--stride 1]
        [--stages players,pose,court,render] [--use-gt-ball] [--use-gt-shots]
+       python -m pipeline.run --live URL --corners FILE [--max-seconds 20]
 """
 
 import argparse
@@ -18,6 +25,7 @@ import json
 import re
 import time
 from pathlib import Path
+from typing import Any
 
 from pipeline.court.homography import corners_path, load_corners
 from pipeline.schemas import validate_match
@@ -54,8 +62,8 @@ def parse_stages(text: str) -> list[str]:
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Run the RallyLens pipeline on one video.")
-    parser.add_argument("--video", type=Path, required=True, help="Path to the input video.")
-    parser.add_argument("--out", type=Path, required=True, help="Output directory.")
+    parser.add_argument("--video", type=Path, default=None, help="Path to the input video.")
+    parser.add_argument("--out", type=Path, default=None, help="Output directory.")
     parser.add_argument("--start", type=int, default=0, help="First frame (inclusive).")
     parser.add_argument("--end", type=int, default=None, help="Last frame (inclusive).")
     parser.add_argument("--stride", type=int, default=1, help="Process every Nth frame.")
@@ -72,52 +80,48 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--use-gt-shots", action="store_true", help="Use PadelTracker100 GT shots.")
     parser.add_argument("--match", default=None, help="GT match name (default: from video name).")
     parser.add_argument("--dataset-root", type=Path, default=None, help="Default: configs.")
-    return parser.parse_args(argv)
+    parser.add_argument(
+        "--live", default=None, help="Stream URL, webcam index or video file: players + court live."
+    )
+    parser.add_argument("--max-seconds", type=float, default=None, help="Stop live after this.")
+    args = parser.parse_args(argv)
+    if args.live is None and (args.video is None or args.out is None):
+        parser.error("--video and --out are required (or use --live)")
+    if args.live is not None and args.corners is None:
+        parser.error("--live needs --corners")
+    return args
 
 
-def run(args: argparse.Namespace) -> dict[str, dict]:
-    """Run the requested stages; returns per-stage timings and stats."""
+def run(args: argparse.Namespace) -> dict[str, Any]:
+    """Run the requested stages offline; returns the report (timings and stage stats)."""
     # Imported here so `--help` and the stage list work without loading torch.
     from pipeline.court.draw import write_court_video, write_heatmaps
-    from pipeline.court.project import project
+    from pipeline.court.stage import CourtStage
     from pipeline.data.padeltracker import convert
-    from pipeline.players.track import track
-    from pipeline.pose.estimate import estimate
+    from pipeline.players.stage import PlayersStage
+    from pipeline.pose.stage import PoseStage
+    from pipeline.runner import JsonFileSink, Runner
+    from pipeline.sources import VideoFileSource
+    from pipeline.stage import ReplayStage
     from pipeline.viz import write_overlay
 
     out: Path = args.out
     out.mkdir(parents=True, exist_ok=True)
     corners = load_corners(args.corners or corners_path(args.video))
-    report: dict[str, dict] = {}
+    source = VideoFileSource(args.video, args.start, args.end, args.stride)
+    video = source.video
+    end = video.start_frame + video.n_frames - 1
+    report: dict[str, Any] = {}
     written: set[str] = set()
-
-    def timed(name: str, fn):
-        t = time.perf_counter()
-        result = fn()
-        report.setdefault(name, {})["seconds"] = round(time.perf_counter() - t, 1)
-        return result
-
-    players, stats = timed(
-        "players",
-        lambda: track(args.video, args.start, args.end, corners=args.corners, stride=args.stride),
-    )
-    events = {"cut_frames": stats.pop("cut_frames"), "events": stats.pop("id_events")}
-    report["players"].update(stats)
-    players.save(out / "players.json")
-    (out / "id_events.json").write_text(json.dumps(events, indent=2), encoding="utf-8")
-    written.add("players.json")
-    end = players.video.start_frame + players.video.n_frames - 1
 
     ball = shots = None
     if args.use_gt_ball or args.use_gt_shots:
         match = args.match or infer_match(args.video)
         if match is None:
             raise SystemExit("can't tell the GT match from the video name; pass --match")
-        gt = timed(
-            "ground_truth",
-            lambda: convert(match, args.start, end, out / "gt", args.dataset_root, args.video),
-        )
-        report["ground_truth"]["notes"] = gt.notes
+        t = time.perf_counter()
+        gt = convert(match, args.start, end, out / "gt", args.dataset_root, args.video)
+        report["ground_truth"] = {"seconds": round(time.perf_counter() - t, 1), "notes": gt.notes}
         if args.use_gt_ball:
             ball = gt.files["ball.json"]
             ball.save(out / "ball.json")
@@ -130,30 +134,41 @@ def run(args: argparse.Namespace) -> dict[str, dict]:
                 shots.save(out / "shots.json")
                 written.add("shots.json")
 
-    pose = None
+    stages = [PlayersStage()]
+    if ball is not None:
+        stages.append(ReplayStage("ball", ball))
     if "pose" in args.stages:
-        pose, stats = timed("pose", lambda: estimate(args.video, players))
-        report["pose"].update(stats)
-        pose.save(out / "pose.json")
-        written.add("pose.json")
-
-    court = None
+        stages.append(PoseStage())
     if "court" in args.stages:
-        court = timed("court", lambda: project(players, corners, ball))
-        court.save(out / "court_coords.json")
-        written.add("court_coords.json")
+        stages.append(CourtStage())
+    configs = {"players": {"corners": args.corners}, "court": {"corners": corners, "ball": ball}}
+    sink = JsonFileSink(out)
+    result = Runner(source, stages, [sink], configs).run()
+    written |= set(sink.files)
+
+    players_stats = result["stages"]["players"]
+    events = {
+        "cut_frames": players_stats.pop("cut_frames"),
+        "events": players_stats.pop("id_events"),
+    }
+    (out / "id_events.json").write_text(json.dumps(events, indent=2), encoding="utf-8")
+    report["runner"] = {k: v for k, v in result.items() if k != "stages"}
+    report.update(result["stages"])
 
     if "render" in args.stages:
-
-        def render() -> dict:
-            n = write_overlay(args.video, out / "overlay.mp4", players, pose, ball, shots)
-            stats = {"overlay_frames": n}
-            if court is not None:
-                stats["court_frames"] = write_court_video(court, out / "court.mp4")
-                stats["heatmaps"] = len(write_heatmaps(court, out))
-            return stats
-
-        report["render"] = timed("render", render) | report.get("render", {})
+        t = time.perf_counter()
+        players = sink.files["players.json"]
+        pose = sink.files.get("pose.json")
+        court = sink.files.get("court_coords.json")
+        render = {
+            "overlay_frames": write_overlay(
+                args.video, out / "overlay.mp4", players, pose, ball, shots
+            )
+        }
+        if court is not None:
+            render["court_frames"] = write_court_video(court, out / "court.mp4")
+            render["heatmaps"] = len(write_heatmaps(court, out))
+        report["render"] = {"seconds": round(time.perf_counter() - t, 1), **render}
 
     # Old outputs of stages that didn't run would mix with this run's files.
     for _, name in STAGES:
@@ -165,8 +180,61 @@ def run(args: argparse.Namespace) -> dict[str, dict]:
     return report
 
 
+def run_live(args: argparse.Namespace) -> dict[str, Any]:
+    """Players + court on a live stream, printing fps once per second."""
+    from pipeline.court.stage import CourtStage
+    from pipeline.players.stage import PlayersStage
+    from pipeline.runner import CallbackSink, Runner
+    from pipeline.sources import LiveSource
+
+    source = LiveSource(args.live, max_seconds=args.max_seconds)
+    print(f"Live: {args.live}  {source.video.width}x{source.video.height} @ {source.fps:.1f} fps")
+    state = {"t0": None, "last": 0.0, "n": 0}
+
+    def show(frame_idx: int, timestamp: float, context: dict[str, Any]) -> None:
+        now = time.perf_counter()
+        if state["t0"] is None:
+            state["t0"] = now  # start counting after the first frame (model warm-up)
+            return
+        state["n"] += 1
+        elapsed = now - state["t0"]
+        if elapsed - state["last"] >= 1.0:
+            state["last"] = elapsed
+            players = context["players"].players or []
+            print(
+                f"{elapsed:6.1f}s  processed {state['n'] / elapsed:5.2f} fps | "
+                f"stream {source.read} frames | dropped {source.dropped} | players {len(players)}"
+            )
+
+    corners = load_corners(args.corners)
+    configs = {"players": {"corners": args.corners}, "court": {"corners": corners}}
+    return Runner(source, [PlayersStage(), CourtStage()], [CallbackSink(show)], configs).run()
+
+
+def print_report(report: dict[str, Any]) -> None:
+    runner = report.get("runner", report)
+    print(
+        f"{runner['frames']} frames in {runner['seconds']} s: {runner['fps']} fps after the first "
+        f"frame, source {runner['source_ms_per_frame']} ms/frame, dropped {runner['dropped']}"
+    )
+    stages = report.get("stages", report)
+    print(f"{'stage':14} {'ms/frame':>9}  details")
+    for name, info in stages.items():
+        if not isinstance(info, dict) or name == "runner":
+            continue
+        if "ms_per_frame" in info:
+            details = {k: v for k, v in info.items() if k not in ("ms_per_frame", "id_events")}
+            print(f"{name:14} {info['ms_per_frame']:9.1f}  {details}")
+        else:
+            print(f"{name:14} {'':9}  {info}")
+
+
 def main(argv: list[str] | None = None) -> None:
     args = parse_args(argv)
+    if args.live is not None:
+        report = run_live(args)
+        print_report(report)
+        return
     print(f"Video: {args.video}  frames {args.start}..{args.end or 'end'}  stride {args.stride}")
     report = run(args)
     for stage, _ in STAGES:
@@ -176,10 +244,7 @@ def main(argv: list[str] | None = None) -> None:
             if stage == "pose" or stage == "court":
                 note = "skipped (--stages)"
             print(f"  {stage:8} {note}")
-    print(f"{'stage':14} {'seconds':>8}  details")
-    for stage, info in report.items():
-        details = {k: v for k, v in info.items() if k != "seconds"}
-        print(f"{stage:14} {info['seconds']:8.1f}  {details}")
+    print_report(report)
     (args.out / "timings.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
     print(f"Wrote outputs to {args.out}")
 

@@ -20,26 +20,18 @@ Usage: python -m pipeline.players.track --video VIDEO --out DIR [--start 0 --end
 """
 
 import argparse
-import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-import cv2
-
-from pipeline import config
 from pipeline.court.homography import (
     COURT_WIDTH_M,
     NET_Y_M,
-    compute_homography,
-    corners_path,
     foot_point,
     inside_court,
-    load_corners,
     to_court,
 )
-from pipeline.schemas import PlayerBox, PlayersFile, PlayersFrame
-from pipeline.video import read_video_meta
+from pipeline.schemas import PlayerBox, PlayersFile
 
 Point = tuple[float, float]
 BBox = tuple[float, float, float, float]
@@ -283,77 +275,24 @@ def track(
     corners: str | Path | None = None,
     overrides: dict[str, Any] | None = None,
     stride: int = 1,
-) -> tuple[PlayersFile, dict[str, float]]:
+) -> tuple[PlayersFile, dict[str, Any]]:
     """Run the baseline on frames start..end of a video. Returns (players file, stats).
 
     With stride N only every Nth frame from start is processed; the others get players null
-    (not processed). The tracker then sees a video at fps / N.
+    (not processed). The tracker then sees a video at fps / N. A thin wrapper over
+    PlayersStage and the runner.
     """
-    if stride < 1:
-        raise ValueError("stride must be >= 1")
-    cfg = {**config.load_config("players"), **(overrides or {})}
-    meta = read_video_meta(video, start, end)
-    h = compute_homography(load_corners(corners or corners_path(video)))
-    model = load_model(cfg["model"], config.path("weights_dir"))
+    from pipeline.players.stage import PlayersStage
+    from pipeline.runner import JsonFileSink, Runner
+    from pipeline.sources import VideoFileSource
 
-    cap = cv2.VideoCapture(str(video))
-    cap.set(cv2.CAP_PROP_POS_FRAMES, meta.start_frame)
-    keeper = IdKeeper(
-        fps=meta.fps,
-        max_dist_m=cfg["reassoc_max_dist_m"],
-        hold_s=cfg["hold_s"],
-        release_s=cfg["release_s"],
-        dup_dist_m=cfg["dup_dist_m"],
-    )
-    frames: list[PlayersFrame] = []
-    stats: dict[str, Any] = {"detections": 0, "outside_court": 0}
-    t0 = time.perf_counter()
-    t_first = t0  # set after the first frame, which includes model warm-up
-    processed = 0
-    for frame in range(meta.start_frame, meta.start_frame + meta.n_frames):
-        if (frame - meta.start_frame) % stride:
-            cap.grab()  # skip without decoding
-            frames.append(PlayersFrame(frame=frame, players=None))
-            continue
-        ok, img = cap.read()
-        if not ok:
-            raise ValueError(f"video ended at frame {frame}")
-        result = model.track(
-            img,
-            persist=True,
-            classes=[0],
-            imgsz=cfg["imgsz"],
-            conf=cfg["conf"],
-            iou=cfg["iou"],
-            tracker=cfg["tracker"],
-            device=cfg["device"],
-            verbose=False,
-        )[0]
-        boxes = result.boxes
-        ids = boxes.id.int().tolist() if boxes.id is not None else [None] * len(boxes)
-        detections = [
-            Detection(tuple(map(float, xyxy)), float(c), tid)
-            for xyxy, c, tid in zip(boxes.xyxy.tolist(), boxes.conf.tolist(), ids, strict=True)
-        ]
-        people = in_court(detections, h, cfg["court_side_margin_m"], cfg["court_end_margin_m"])
-        stats["detections"] += len(detections)
-        stats["outside_court"] += len(detections) - len(people)
-        frames.append(PlayersFrame(frame=frame, players=keeper.update(frame, people)))
-        processed += 1
-        if frame == meta.start_frame:
-            t_first = time.perf_counter()
-    cap.release()
-    end_time = time.perf_counter()
-    stats.update(
-        seconds=round(end_time - t0, 1),
-        processed_frames=processed,
-        # Processed frames per second after the first (decode + detect + track + selection).
-        fps=round((processed - 1) / (end_time - t_first), 2) if processed > 1 else 0.0,
-        **keeper.stats(),
-        id_events=keeper.events,
-        cut_frames=keeper.cuts,
-    )
-    return PlayersFile(video=meta, frames=frames), stats
+    sink = JsonFileSink()
+    configs = {"players": {**(overrides or {}), "corners": corners}}
+    source = VideoFileSource(video, start, end, stride)
+    report = Runner(source, [PlayersStage()], [sink], configs).run()
+    stats = dict(report["stages"]["players"])
+    stats.update(seconds=report["seconds"], processed_frames=report["frames"], fps=report["fps"])
+    return sink.files["players.json"], stats
 
 
 def main() -> None:

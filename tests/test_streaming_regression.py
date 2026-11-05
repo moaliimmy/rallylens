@@ -1,0 +1,66 @@
+"""The frame-by-frame pipeline must give the same output as before the refactor.
+
+tests/data/golden/ holds the output of the old (whole-file) pipeline on frames 0-59 of the
+test clip, made before refactor/streaming:
+- s1: stride 1, players + pose + court, with the GT ball;
+- s2: stride 2, players + court.
+Needs the YOLO weights in weights_dir (skipped otherwise, e.g. in CI); about 20 s on a CPU.
+"""
+
+import json
+import math
+from pathlib import Path
+
+import pytest
+
+from pipeline import config
+from pipeline.run import main
+
+DATA = Path(__file__).parent / "data"
+GOLDEN = DATA / "golden"
+CORNERS = config.CONFIG_DIR / "court" / "2022_BCN_FinalF_1_sample.yaml"
+WEIGHTS = config.path("weights_dir")
+
+pytestmark = pytest.mark.skipif(
+    not (WEIGHTS / "yolo11n.pt").exists() or not (WEIGHTS / "yolo11n-pose.pt").exists(),
+    reason="YOLO weights not downloaded",
+)
+
+BASE = ["--video", str(DATA / "sample_5s.mp4"), "--start", "0", "--end", "59"]
+BASE += ["--corners", str(CORNERS)]
+
+
+def assert_same(got, want, where: str = "") -> None:
+    """Equal JSON values; floats may differ by 1e-6 (JSON float printing)."""
+    if isinstance(want, float) or isinstance(got, float):
+        assert isinstance(got, (int, float)) and math.isclose(got, want, abs_tol=1e-6), where
+    elif isinstance(want, dict):
+        assert isinstance(got, dict) and got.keys() == want.keys(), f"{where}: keys differ"
+        for k in want:
+            assert_same(got[k], want[k], f"{where}.{k}")
+    elif isinstance(want, list):
+        assert isinstance(got, list) and len(got) == len(want), f"{where}: length differs"
+        for i, (g, w) in enumerate(zip(got, want, strict=True)):
+            assert_same(g, w, f"{where}[{i}]")
+    else:
+        assert got == want, f"{where}: {got!r} != {want!r}"
+
+
+def compare_dirs(out: Path, golden: Path) -> None:
+    for path in sorted(golden.glob("*.json")):
+        got = json.loads((out / path.name).read_text(encoding="utf-8"))
+        want = json.loads(path.read_text(encoding="utf-8"))
+        if path.name != "id_events.json":
+            got["video"]["path"] = want["video"]["path"]  # absolute vs relative path only
+        assert_same(got, want, path.name)
+
+
+def test_stride_1_players_pose_court_gt_ball(tmp_path) -> None:
+    args = ["--out", str(tmp_path), "--stages", "players,pose,court", "--use-gt-ball"]
+    main(BASE + args + ["--match", "FinalF_1", "--dataset-root", str(DATA)])
+    compare_dirs(tmp_path, GOLDEN / "s1")
+
+
+def test_stride_2_players_court(tmp_path) -> None:
+    main(BASE + ["--out", str(tmp_path), "--stride", "2", "--stages", "players,court"])
+    compare_dirs(tmp_path, GOLDEN / "s2")
