@@ -18,7 +18,9 @@ Rules (the dataset has no player IDs, hit frames or hitters, so some are derived
   the others far; then left/right by centre x. near-left 1, near-right 2, far-left 3,
   far-right 4. With fewer than 4, each person takes the ID of the nearest player in the
   previous frame. These IDs are court positions, NOT stable identities: they swap when
-  partners cross sides, and teams change ends between games.
+  partners cross sides, and teams change ends between games. So they don't meet the
+  contract's player_id definition (an identity for the whole video), and ID metrics
+  against this GT are only valid on hand-labelled identity segments.
 - Keypoints: v=0 becomes null; labelled keypoints get confidence 1.0.
 - Ball: the bbox centre. With 2-3 balls, keep the one closest to the last known ball
   position. Frames after the match's last ball-labelled frame are unlabelled.
