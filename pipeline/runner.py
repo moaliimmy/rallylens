@@ -77,11 +77,27 @@ class Runner:
         stages: list[Stage],
         sinks: list[Sink] | None = None,
         configs: dict[str, dict[str, Any]] | None = None,
+        batch: int = 1,
     ) -> None:
+        """batch > 1 passes that many consecutive frames to each stage's process_batch at
+        once (offline throughput, e.g. on a GPU); batch 1 calls process frame by frame."""
+        if batch < 1:
+            raise ValueError("batch must be >= 1")
         self.source = source
         self.stages = stages
         self.sinks = sinks or []
         self.configs = configs or {}
+        self.batch = batch
+
+    def _batches(self):
+        items = []
+        for item in self.source:
+            items.append(item)
+            if len(items) == self.batch:
+                yield items
+                items = []
+        if items:
+            yield items
 
     def run(self) -> dict[str, Any]:
         """Process the whole source; returns the run report (timings and stage stats)."""
@@ -95,35 +111,46 @@ class Runner:
         first_ms = {s.name: 0.0 for s in self.stages}
         source_s = 0.0
         n = 0
+        first = 0  # frames in the first batch, which includes model warm-up
         t0 = time.perf_counter()
-        t_first = t0  # after the first frame, which includes model warm-up
+        t_first = t0  # after the first batch
         t_prev = t0
-        for frame_idx, timestamp, frame in self.source:
-            t = time.perf_counter()
-            source_s += t - t_prev
-            context: dict[str, Any] = {"timestamp": timestamp}  # seconds, from the source
+        for items in self._batches():
+            source_s += time.perf_counter() - t_prev
+            idxs = [i for i, _, _ in items]
+            frames = [f for _, _, f in items]
+            # Each frame's context: its time in seconds (from the source), then stage results.
+            contexts: list[dict[str, Any]] = [{"timestamp": ts} for _, ts, _ in items]
             for s in self.stages:
                 ts = time.perf_counter()
-                context[s.name] = s.process(frame_idx, frame, context)
+                if self.batch == 1:
+                    contexts[0][s.name] = s.process(idxs[0], frames[0], contexts[0])
+                else:
+                    for c, r in zip(contexts, s.process_batch(idxs, frames, contexts), strict=True):
+                        c[s.name] = r
                 dt = time.perf_counter() - ts
                 if n == 0:
-                    first_ms[s.name] = dt * 1000
+                    first_ms[s.name] = dt * 1000 / len(items)
                 else:
                     stage_s[s.name] += dt
-            for sink in self.sinks:
-                sink.on_frame(frame_idx, timestamp, context)
-            n += 1
+            for (frame_idx, timestamp, _), context in zip(items, contexts, strict=True):
+                for sink in self.sinks:
+                    sink.on_frame(frame_idx, timestamp, context)
+            if n == 0:
+                first = len(items)
+            n += len(items)
             t_prev = time.perf_counter()
-            if n == 1:
+            if n == first:
                 t_first = t_prev
         end = time.perf_counter()
 
-        later = max(n - 1, 1)
+        later = max(n - first, 1)
         report: dict[str, Any] = {
             "frames": n,
+            "batch": self.batch,
             "seconds": round(end - t0, 1),
-            # Processed frames per second after the first (source + all stages + sinks).
-            "fps": round((n - 1) / (end - t_first), 2) if n > 1 else 0.0,
+            # Processed frames per second after the first batch (source + stages + sinks).
+            "fps": round((n - first) / (end - t_first), 2) if n > first else 0.0,
             "dropped": getattr(self.source, "dropped", 0),
             "source_ms_per_frame": round(1000 * source_s / max(n, 1), 1),
             "stages": {

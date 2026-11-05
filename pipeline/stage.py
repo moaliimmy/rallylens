@@ -34,6 +34,13 @@ class Stage(ABC):
     def process(self, frame_idx: int, frame: np.ndarray, context: dict[str, Any]) -> Any:
         """Handle one frame and return this stage's result for it."""
 
+    def process_batch(
+        self, frame_idxs: list[int], frames: list[np.ndarray], contexts: list[dict[str, Any]]
+    ) -> list[Any]:
+        """Several consecutive frames at once (offline throughput, e.g. on a GPU). The
+        default processes them one by one; stages with models override it to batch."""
+        return [self.process(i, f, c) for i, f, c in zip(frame_idxs, frames, contexts, strict=True)]
+
     def finalize(self) -> dict[str, Any]:
         """Whole-run stats; the default has none."""
         return {}

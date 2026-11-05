@@ -86,3 +86,28 @@ def test_replay_stage_returns_file_entries() -> None:
     stage = ReplayStage("players", file)
     assert stage.process(12, None, {}).frame == 12
     assert stage.process(99, None, {}) is None
+
+
+class Batching(Stage):
+    """Records how the runner calls it; batches fall back to process() by default."""
+
+    name = "b"
+
+    def init(self, config, video):
+        self.calls = []
+
+    def process(self, frame_idx, frame, context):
+        self.calls.append(("process", frame_idx))
+        return frame_idx
+
+
+def test_runner_batches_frames() -> None:
+    stage = Batching()
+    seen = []
+    report = Runner(
+        FakeSource(), [stage], [CallbackSink(lambda i, t, c: seen.append((i, c["b"], t)))], batch=2
+    ).run()
+    # Frames 10, 12, 14 in batches [10, 12] and [14]; default process_batch calls process.
+    assert stage.calls == [("process", 10), ("process", 12), ("process", 14)]
+    assert seen == [(10, 10, 10 / 30), (12, 12, 12 / 30), (14, 14, 14 / 30)]
+    assert report["frames"] == 3 and report["batch"] == 2
