@@ -2,8 +2,11 @@
 
 A stage is created, then:
 - init(config, video): load models and set up state for this video (or stream).
-- process(frame_idx, frame, context): handle one frame. context holds this frame's results
-  of the stages that ran before it, keyed by stage name (e.g. context["players"]).
+- process(frame_idx, frame, context): handle one frame. context["timestamp"] is the frame's
+  time in seconds (from the source); the rest of context holds this frame's results of the
+  stages that ran before it, keyed by stage name (e.g. context["players"]). Stages measure
+  time in seconds from these timestamps, never in frame counts, so they work at any frame
+  rate, stride or live processing rate.
   Returns this stage's per-frame result.
 - finalize(): end of the run; returns whole-run stats (and anything else the stage produced).
 

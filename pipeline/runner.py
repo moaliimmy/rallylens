@@ -101,7 +101,7 @@ class Runner:
         for frame_idx, timestamp, frame in self.source:
             t = time.perf_counter()
             source_s += t - t_prev
-            context: dict[str, Any] = {}
+            context: dict[str, Any] = {"timestamp": timestamp}  # seconds, from the source
             for s in self.stages:
                 ts = time.perf_counter()
                 context[s.name] = s.process(frame_idx, frame, context)

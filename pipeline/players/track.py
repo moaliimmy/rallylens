@@ -24,6 +24,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+import numpy as np
+from scipy.optimize import linear_sum_assignment
+
 from pipeline.court.homography import (
     COURT_WIDTH_M,
     NET_Y_M,
@@ -94,6 +97,14 @@ def _dist(a: Point, b: Point) -> float:
     return ((a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2) ** 0.5
 
 
+EPS_S = 1e-6  # time comparisons tolerate float error (90/30 vs 3.0)
+
+
+def buffer_updates(buffer_s: float, dt: float) -> int:
+    """Tracker updates that cover buffer_s seconds when updates come every dt seconds."""
+    return max(1, round(buffer_s / dt)) if dt > 0 else 1
+
+
 @dataclass
 class Slot:
     """What we know about one of our 4 players."""
@@ -103,41 +114,45 @@ class Slot:
     court: Point | None = None  # last observed foot point (metres)
     conf: float = 0.0
     last_frame: int | None = None  # video frame of the last observation (not held)
+    last_t: float | None = None  # time (s) of the last observation
 
 
 @dataclass
 class IdKeeper:
     """Keeps our 4 player IDs fixed and links tracker IDs to them.
 
-    Per frame, highest confidence first:
-    - A person whose tracker ID is linked to a player keeps that player's ID.
-    - A person with a new tracker ID, when some players are missing this frame, takes the
-      ID of the missing player whose last position is nearest, on the same side and within
-      max_dist_m (a re-association). Players never seen yet (at the start) are filled by
-      slot instead: near-left 1, near-right 2, far-left 3, far-right 4, where left/right is
-      relative to the partner on the same side in that frame. A player missing for
-      more than release_s can also be taken at any distance by a track on the same side,
-      so IDs recover after long gaps.
-    - A new tracker ID when no player is missing is ignored for good: a 5th person or a
-      reflection. Except a duplicate: a new track within dup_dist_m of a tracked player is
-      the tracker starting a second track on the same person, so it stays unlinked but
-      eligible, and takes over if that player's own track dies.
-    - A missing player keeps their last box for up to hold_s after their last observation,
-      flagged held.
-    - Scene cut: the broadcast cuts out the time between points, so players jump to new
-      positions and the tracker starts new tracks for them (a player standing in about the
-      same place may keep their track). A frame where at least 2 linked tracks are gone and
-      at least 2 new tracks appear is treated as a cut: the players whose tracks are gone
-      are assigned again by slot (reason "cut") and nothing is held for them; players whose
-      tracks survived keep their IDs. After a cut IDs are positional again for the
-      reassigned players (partners who swapped sides swap IDs).
+    All rules use time in seconds (frame timestamps from the source), so they mean the same
+    at any frame rate, stride or live processing rate. Per frame, highest confidence first:
+    1. A person whose tracker ID is linked to a player keeps that player's ID.
+    2. New tracker IDs are matched to missing players (smallest total distance), each on
+       the same side as the player's last position and within reach: max(min_dist_m,
+       max_speed_mps x time since the previous processed frame). A track that breaks because
+       players moved far
+       between processed frames (low frame rate) is re-linked here.
+    3. Scene cut: the broadcast cuts out the time between points, so players jump to new
+       positions further than they could move. If at least 2 linked players are still
+       unexplained (their track is gone and no new track within reach) and at least 2 new
+       tracks are left, it's a cut: those players are assigned again by slot (reason "cut")
+       and nothing is held for them; players whose tracks survived keep their IDs. Never on
+       the first frame after the first one (that gap is model warm-up). After a cut IDs are
+       positional again for the reassigned players (partners who swapped sides swap IDs).
+    4. Players never seen yet (at the start) are filled by slot: near-left 1, near-right 2,
+       far-left 3, far-right 4, where left/right is relative to the partner on the same side
+       in that frame. A player missing for more than release_s can be taken at any distance
+       by a new track on the same side, so IDs recover after long gaps.
+    5. A new tracker ID when no player is missing is ignored for good: a 5th person or a
+       reflection. Except a duplicate: a new track within dup_dist_m of a tracked player is
+       the tracker starting a second track on the same person, so it stays unlinked but
+       eligible, and takes over if that player's own track dies.
+    6. A missing player keeps their last box for up to hold_s after their last observation,
+       flagged held.
 
     Tracker IDs of None (unconfirmed detections) can fill a missing player for one frame
     but are never linked.
     """
 
-    fps: float
-    max_dist_m: float = 2.0
+    min_dist_m: float = 2.0
+    max_speed_mps: float = 8.0
     hold_s: float = 1.0
     release_s: float = 3.0
     dup_dist_m: float = 0.5
@@ -146,46 +161,80 @@ class IdKeeper:
     events: list[dict] = field(default_factory=list)  # every ID (re)assignment
     cuts: list[int] = field(default_factory=list)  # frames where a scene cut was detected
     held_boxes: int = 0
+    processed: int = 0  # frames seen so far
+    prev_t: float | None = None  # time (s) of the previous processed frame
 
-    def _choose(
-        self, frame: int, person: Person, missing: list[int], left: bool | None = None
-    ) -> tuple[int, str] | None:
-        """(player ID, reason) for a person with a new tracker ID, or None."""
+    def reach_m(self, t: float) -> float:
+        """How far a player can move between the previous processed frame and this one."""
+        dt = t - self.prev_t if self.prev_t is not None else 0.0
+        return max(self.min_dist_m, self.max_speed_mps * dt)
+
+    def _match(self, t: float, people: list[Person], missing: list[int]) -> dict[int, int]:
+        """Pairs {person index: player ID} for new tracks and missing players: same side,
+        within reach, smallest total distance."""
         seen = [pid for pid in missing if self.slots[pid].court is not None]
-        close = [
-            (_dist(person.court, self.slots[pid].court), pid)
-            for pid in seen
-            if _side(self.slots[pid].court) == _side(person.court)
-        ]
-        close = [(d, pid) for d, pid in close if d <= self.max_dist_m]
-        if close:
-            return min(close)[1], "nearest"
+        if not people or not seen:
+            return {}
+        far = 1e9
+        cost = np.full((len(people), len(seen)), far)
+        for i, p in enumerate(people):
+            for j, pid in enumerate(seen):
+                slot = self.slots[pid]
+                d = _dist(p.court, slot.court)
+                if _side(slot.court) == _side(p.court) and d <= self.reach_m(t) + EPS_S:
+                    cost[i, j] = d
+        rows, cols = linear_sum_assignment(cost)
+        return {i: seen[j] for i, j in zip(rows, cols, strict=True) if cost[i, j] < far}
+
+    def _by_slot(
+        self, t: float, person: Person, missing: list[int], left: bool | None, cut: bool
+    ) -> tuple[int, str] | None:
+        """Slot-based (player ID, reason): never-seen players, then released ones."""
         never = [pid for pid in missing if self.slots[pid].court is None]
-        release_frames = round(self.release_s * self.fps)
         released = [
             pid
-            for pid in seen
-            if frame - self.slots[pid].last_frame > release_frames
+            for pid in missing
+            if self.slots[pid].court is not None
+            and t - self.slots[pid].last_t > self.release_s + EPS_S
             and _side(self.slots[pid].court) == _side(person.court)
         ]
-        first = "cut" if self.cuts and self.cuts[-1] == frame else "initial"
-        for pool, reason in ((never, first), (released, "released")):
+        for pool, reason in ((never, "cut" if cut else "initial"), (released, "released")):
             for pid in slot_order(person.court, left):
                 if pid in pool:
                     return pid, reason
         return None
 
-    def update(self, frame: int, people: list[Person]) -> list[PlayerBox]:
+    def _link(
+        self, frame: int, pid: int, person: Person, reason: str, old_track: int | None
+    ) -> None:
+        slot = self.slots[pid]
+        tid = person.detection.track_id
+        if tid is not None and tid != slot.track_id:
+            dist = _dist(person.court, slot.court) if slot.court else None
+            self.events.append(
+                {
+                    "frame": frame,
+                    "player_id": pid,
+                    "old_track": old_track if old_track is not None else slot.track_id,
+                    "new_track": tid,
+                    "reason": reason,
+                    "distance_m": round(dist, 2) if dist is not None else None,
+                }
+            )
+            slot.track_id = tid
+
+    def _ignore_or_keep(self, person: Person, assigned: dict[int, Person]) -> None:
+        """Nobody is missing: a new track is a 5th person / reflection unless a duplicate."""
+        tid = person.detection.track_id
+        duplicate = any(_dist(person.court, q.court) <= self.dup_dist_m for q in assigned.values())
+        if tid is not None and not duplicate:
+            self.ignored.add(tid)
+
+    def update(self, frame: int, t: float, people: list[Person]) -> list[PlayerBox]:
+        """frame: video frame number; t: its time in seconds (from the source)."""
+        after_warmup = self.processed == 1
+        self.processed += 1
         linked = {s.track_id: pid for pid, s in self.slots.items() if s.track_id is not None}
-        tids = {p.detection.track_id for p in people} - {None}
-        before_cut: dict[int, int | None] = {}
-        gone = [pid for tid, pid in linked.items() if tid not in tids]
-        if len(gone) >= 2 and len(tids - set(linked) - self.ignored) >= 2:
-            self.cuts.append(frame)
-            for pid in gone:
-                before_cut[pid] = self.slots[pid].track_id
-                self.slots[pid] = Slot()
-            linked = {tid: pid for tid, pid in linked.items() if pid not in gone}
         assigned: dict[int, Person] = {}
         new: list[Person] = []
         for p in sorted(people, key=lambda p: p.detection.conf, reverse=True):
@@ -194,52 +243,60 @@ class IdKeeper:
                 assigned[linked[tid]] = p
             elif tid is None or tid not in self.ignored:
                 new.append(p)
+
+        # 2. Re-associate new tracks with missing players within reach.
+        missing = [pid for pid in self.slots if pid not in assigned]
+        if not missing:
+            for p in new:
+                self._ignore_or_keep(p, assigned)
+            new = []
+        pairs = self._match(t, new, missing)
+        leftover = [p for i, p in enumerate(new) if i not in pairs]
+        for i, p in enumerate(new):  # highest confidence first, as before
+            if i in pairs:
+                self._link(frame, pairs[i], p, "nearest", None)
+                assigned[pairs[i]] = p
+
+        # 3. Scene cut: players still unexplained and new tracks still unused.
+        unexplained = [pid for pid in linked.values() if pid not in assigned]
+        new_tracks = {p.detection.track_id for p in leftover} - {None}
+        before_cut: dict[int, int | None] = {}
+        cut = not after_warmup and len(unexplained) >= 2 and len(new_tracks) >= 2
+        if cut:
+            self.cuts.append(frame)
+            for pid in unexplained:
+                before_cut[pid] = self.slots[pid].track_id
+                self.slots[pid] = Slot()
+
+        # 4./5. Slot-based fills, then ignore 5th people.
         left = left_of_partner(people)
-        for p in new:
-            tid = p.detection.track_id
+        for p in leftover:
             missing = [pid for pid in self.slots if pid not in assigned]
             if not missing:
-                duplicate = any(
-                    _dist(p.court, q.court) <= self.dup_dist_m for q in assigned.values()
-                )
-                if tid is not None and not duplicate:
-                    self.ignored.add(tid)
+                self._ignore_or_keep(p, assigned)
                 continue
-            choice = self._choose(frame, p, missing, left.get(id(p)))
+            choice = self._by_slot(t, p, missing, left.get(id(p)), cut)
             if choice is None:
                 continue
             pid, reason = choice
-            slot = self.slots[pid]
-            if tid is not None and tid != slot.track_id:
-                dist = _dist(p.court, slot.court) if slot.court else None
-                self.events.append(
-                    {
-                        "frame": frame,
-                        "player_id": pid,
-                        "old_track": before_cut.get(pid, slot.track_id),
-                        "new_track": tid,
-                        "reason": reason,
-                        "distance_m": round(dist, 2) if dist is not None else None,
-                    }
-                )
-                slot.track_id = tid
+            self._link(frame, pid, p, reason, before_cut.get(pid))
             assigned[pid] = p
 
         boxes = []
         for pid, p in assigned.items():
             slot = self.slots[pid]
             slot.box, slot.court = p.detection.bbox, p.court
-            slot.conf, slot.last_frame = p.detection.conf, frame
+            slot.conf, slot.last_frame, slot.last_t = p.detection.conf, frame, t
             boxes.append(
                 PlayerBox(
                     player_id=pid, bbox=slot.box, conf=round(slot.conf, 4), side=_side(slot.court)
                 )
             )
-        hold_frames = round(self.hold_s * self.fps)
+        # 6. Hold missing players' last boxes.
         for pid, slot in self.slots.items():
-            if pid in assigned or slot.last_frame is None:
+            if pid in assigned or slot.last_t is None:
                 continue
-            if frame - slot.last_frame <= hold_frames:
+            if t - slot.last_t <= self.hold_s + EPS_S:
                 boxes.append(
                     PlayerBox(
                         player_id=pid,
@@ -250,6 +307,7 @@ class IdKeeper:
                     )
                 )
                 self.held_boxes += 1
+        self.prev_t = t
         return sorted(boxes, key=lambda b: b.player_id)
 
     def stats(self) -> dict:
