@@ -30,3 +30,5 @@ python -m pipeline.run --video <path> --out <dir>   # run pipeline
 ```
 
 `pipeline.run` currently runs players → pose → court and writes `overlay.mp4`, a top-down `court.mp4` and `heatmap_P<id>.png` per player. Useful options: `--start/--end` (frame range), `--stride N` (every Nth frame), `--stages players,pose,court,render`, and `--use-gt-ball` / `--use-gt-shots` to use PadelTracker100 ground truth while those stages are still stubs. It needs court corners for the video first: `python scripts/pick_corners.py --video <path>`.
+
+The pipeline is frame-by-frame (`pipeline/sources.py` → stages → `pipeline/runner.py` → sinks), so it also runs live: `python -m pipeline.run --live <rtsp/http URL | webcam index | video file> --corners <corners.yaml> [--max-seconds 20]` runs players + court on the stream and prints the processing fps and dropped frames once per second. A video file passed to `--live` is played at its own fps, like a stream.

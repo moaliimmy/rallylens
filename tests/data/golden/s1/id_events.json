@@ -1,0 +1,53 @@
+{
+  "cut_frames": [],
+  "events": [
+    {
+      "frame": 0,
+      "player_id": 2,
+      "old_track": null,
+      "new_track": 1,
+      "reason": "initial",
+      "distance_m": null
+    },
+    {
+      "frame": 0,
+      "player_id": 1,
+      "old_track": null,
+      "new_track": 2,
+      "reason": "initial",
+      "distance_m": null
+    },
+    {
+      "frame": 0,
+      "player_id": 4,
+      "old_track": null,
+      "new_track": 3,
+      "reason": "initial",
+      "distance_m": null
+    },
+    {
+      "frame": 0,
+      "player_id": 3,
+      "old_track": null,
+      "new_track": 4,
+      "reason": "initial",
+      "distance_m": null
+    },
+    {
+      "frame": 18,
+      "player_id": 3,
+      "old_track": 4,
+      "new_track": 9,
+      "reason": "nearest",
+      "distance_m": 0.12
+    },
+    {
+      "frame": 36,
+      "player_id": 3,
+      "old_track": 9,
+      "new_track": 4,
+      "reason": "nearest",
+      "distance_m": 0.23
+    }
+  ]
+}
