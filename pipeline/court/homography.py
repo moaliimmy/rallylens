@@ -83,11 +83,19 @@ def to_image(h: np.ndarray, points: list[Point]) -> list[Point]:
     return to_court(np.linalg.inv(h), points)
 
 
-def inside_court(point_m: Point, margin_m: float = 1.0) -> bool:
-    """Whether a court point is on the court, allowing margin_m outside every line."""
+def inside_court(
+    point_m: Point, side_margin_m: float = 1.0, end_margin_m: float | None = None
+) -> bool:
+    """Whether a court point is on the court.
+
+    side_margin_m is allowed outside the side lines (x), end_margin_m outside the baselines
+    (y); end_margin_m defaults to side_margin_m.
+    """
+    end_margin_m = side_margin_m if end_margin_m is None else end_margin_m
     x, y = point_m
     return (
-        -margin_m <= x <= COURT_WIDTH_M + margin_m and -margin_m <= y <= COURT_LENGTH_M + margin_m
+        -side_margin_m <= x <= COURT_WIDTH_M + side_margin_m
+        and -end_margin_m <= y <= COURT_LENGTH_M + end_margin_m
     )
 
 

@@ -32,11 +32,12 @@ COCO_KEYPOINTS: tuple[str, ...] = (
 )
 
 FrameIndex = Annotated[int, Field(ge=0)]
+# A person's identity, kept for the whole video (see docs/data_contract.md, Players).
 PlayerId = Annotated[int, Field(ge=1, le=4)]
 Conf = Annotated[float, Field(ge=0.0, le=1.0)]
 Pixel = tuple[float, float]  # x, y in image pixels
 Keypoint = tuple[float, float, Conf]  # x, y in image pixels, confidence
-Side = Literal["near", "far"]
+Side = Literal["near", "far"]  # half of the court, measured per frame
 ShotType = Literal["forehand", "backhand", "smash", "serve", "dropshot", "other"]
 EndReason = Literal["winner", "error", "net", "out", "double_bounce", "fault", "other"]
 
@@ -87,10 +88,22 @@ class StageFile(Schema):
 
 
 class PlayerBox(Schema):
+    """One player in one frame.
+
+    player_id is the person's identity: the same player keeps the same id for the whole
+    video, even when partners cross or teams change ends. side is measured per frame from
+    where the player stands, so it changes when they change ends.
+
+    Ground truth converted from PadelTracker100 uses positional ids instead (see
+    pipeline/data/padeltracker.py), so ID metrics against it are only valid on
+    hand-labelled identity segments.
+    """
+
     player_id: PlayerId
     bbox: tuple[float, float, float, float]  # x1, y1, x2, y2 in pixels
     conf: Conf
     side: Side
+    held: bool = False  # last known box carried forward because the tracker lost the player
 
 
 class PlayersFrame(Schema):
@@ -188,6 +201,7 @@ class CourtPlayer(Schema):
     player_id: PlayerId
     x: float
     y: float
+    held: bool = False  # from a held player box (last known position)
 
 
 class CourtFrame(Schema):

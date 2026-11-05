@@ -101,8 +101,10 @@ def run(args: argparse.Namespace) -> dict[str, dict]:
         "players",
         lambda: track(args.video, args.start, args.end, corners=args.corners, stride=args.stride),
     )
+    events = {"cut_frames": stats.pop("cut_frames"), "events": stats.pop("id_events")}
     report["players"].update(stats)
     players.save(out / "players.json")
+    (out / "id_events.json").write_text(json.dumps(events, indent=2), encoding="utf-8")
     written.add("players.json")
     end = players.video.start_frame + players.video.n_frames - 1
 

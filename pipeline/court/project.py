@@ -19,7 +19,7 @@ def project(players: PlayersFile, corners: list[Point], ball: BallFile | None = 
         if pf.players is not None:
             feet = to_court(h, [foot_point(b.bbox) for b in pf.players])
             court_players = [
-                CourtPlayer(player_id=b.player_id, x=round(x, 3), y=round(y, 3))
+                CourtPlayer(player_id=b.player_id, x=round(x, 3), y=round(y, 3), held=b.held)
                 for b, (x, y) in zip(pf.players, feet, strict=True)
             ]
         court_ball = None

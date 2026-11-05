@@ -41,8 +41,8 @@ def draw_frame(img, frame: int, players, poses, ball, shots: ShotsFile | None) -
     for box in players or []:
         x1, y1, x2, y2 = (round(v) for v in box.bbox)
         colour = COLOURS[box.player_id]
-        cv2.rectangle(img, (x1, y1), (x2, y2), colour, 2)
-        label = f"P{box.player_id} {box.side}"
+        cv2.rectangle(img, (x1, y1), (x2, y2), colour, 1 if box.held else 2)
+        label = f"P{box.player_id} {box.side}" + (" held" if box.held else "")
         (tw, th), _ = cv2.getTextSize(label, FONT, 0.7, 2)
         cv2.rectangle(img, (x1, y1 - th - 14), (x1 + tw + 6, y1 - 2), (0, 0, 0), -1)
         cv2.putText(img, label, (x1 + 3, y1 - 8), FONT, 0.7, colour, 2)

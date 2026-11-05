@@ -84,7 +84,8 @@ def write_court_video(court: CourtFile, out: str | Path, trail_seconds: float = 
                 cv2.polylines(img, [pts], False, COLOURS[pid], 2, cv2.LINE_AA)
         for p in f.players:
             centre = to_px(p.x, p.y)
-            cv2.circle(img, centre, 8, COLOURS[p.player_id], -1, cv2.LINE_AA)
+            # Held positions (tracker lost the player) are hollow.
+            cv2.circle(img, centre, 8, COLOURS[p.player_id], 2 if p.held else -1, cv2.LINE_AA)
             cv2.putText(
                 img, str(p.player_id), (centre[0] - 4, centre[1] + 4), FONT, 0.4, (0, 0, 0), 1
             )
@@ -117,11 +118,12 @@ def heatmap(points: list[tuple[float, float]], sigma_m: float = 0.5):
 
 
 def write_heatmaps(court: CourtFile, out_dir: str | Path) -> list[Path]:
-    """heatmap_P<id>.png for each player in court_coords.json."""
+    """heatmap_P<id>.png for each player in court_coords.json (held positions left out)."""
     positions: dict[int, list[tuple[float, float]]] = defaultdict(list)
     for f in court.frames:
         for p in f.players or []:
-            positions[p.player_id].append((p.x, p.y))
+            if not p.held:
+                positions[p.player_id].append((p.x, p.y))
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     paths = []
