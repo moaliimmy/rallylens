@@ -15,6 +15,9 @@ Dataset: PadelTracker100 (Zenodo, doi:10.5281/zenodo.14653705).
 7. tactics/  – per-player stats + XGBoost/RandomForest + rule-based insights → report.json
 `pipeline/run.py` runs all stages on one video. The JSON format is defined in docs/data_contract.md — follow it exactly.
 
+## Modes
+RallyLens supports offline (video file) and live (stream) analysis with one pipeline. Every stage implements the Stage interface (frame in, result out, own state), uses time in seconds not frame counts, and must work at variable frame rates. Heavy models run only when needed. Report ms/frame per stage.
+
 ## Repo layout
 pipeline/ (Python package) · notebooks/ (Kaggle/Colab training only, import from pipeline/) · backend/ (FastAPI) · frontend/ (React + Vite + Recharts) · tests/ (pytest, tiny sample clip in tests/data/) · docker/ · .github/workflows/ · configs/ (YAML per model) · docs/
 
