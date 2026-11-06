@@ -319,11 +319,15 @@ class IdKeeper:
         }
 
 
-def load_model(name: str, weights_dir: Path):
+def load_model(name: str, weights_dir: Path | None):
+    """YOLO weights from weights_dir/name, or by name alone (weights_dir None), e.g. on
+    Kaggle/Colab. Ultralytics downloads known weights either way."""
     from ultralytics import YOLO  # imported here so the rest of the module doesn't need torch
 
+    if weights_dir is None:
+        return YOLO(name)
     weights_dir.mkdir(parents=True, exist_ok=True)
-    return YOLO(str(weights_dir / name))  # Ultralytics downloads known weights to this path
+    return YOLO(str(weights_dir / name))
 
 
 def track(
