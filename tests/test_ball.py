@@ -13,7 +13,8 @@ from pipeline.ball.data import BallDataset, read_labels, split_ranges
 from pipeline.ball.evaluate import match_predictions
 from pipeline.ball.frames import extract
 from pipeline.ball.tracknet import TrackNet, decode_heatmap
-from pipeline.ball.train import focal_loss, load_cfg, train, wbce_loss
+from pipeline.ball.train import cosine_lr, focal_loss, load_cfg, pick_epochs, train, wbce_loss
+from pipeline.ball.yolo_eval import evaluate_yolo
 from pipeline.ball.yolo_export import export
 from pipeline.data.padeltracker import convert_labels, read_ball_labels
 from pipeline.video import read_video_meta
@@ -167,16 +168,69 @@ def test_losses_prefer_the_right_heatmap() -> None:
 # --- training + YOLO export ------------------------------------------------------------
 
 
-def test_train_runs_and_saves_best_checkpoint(tmp_path) -> None:
-    frames = make_frames(tmp_path / "frames", moving_ball(16))
+def tiny_cfg(**train_overrides) -> dict:
     cfg = load_cfg()
     cfg["model"]["base"] = 4
-    cfg["train"].update(iters=3, batch=2, val_every=2, num_workers=0, device="cpu")
-    cfg["ranges"] = {"train": {"FinalF_1": [[0, 9]]}, "val": {"FinalF_1": [[10, 15]]}}
-    result = train(cfg, frames, tmp_path / "ckpt")
-    ckpt = torch.load(result["checkpoint"], weights_only=False)
-    assert ckpt["iter"] in (2, 3) and "4px" in ckpt["val"]
-    assert ckpt["cfg"]["model"]["base"] == 4
+    cfg["train"].update(batch=2, num_workers=0, device="cpu", probe_iters=2, augment=False)
+    cfg["train"].update(train_overrides)
+    cfg["ranges"] = {"train": {"FinalF_1": [[0, 11]]}, "val": {"FinalF_1": [[12, 15]]}}
+    return cfg
+
+
+def test_train_saves_best_and_last_every_epoch(tmp_path) -> None:
+    frames = make_frames(tmp_path / "frames", moving_ball(16))
+    result = train(tiny_cfg(epochs=2), frames, tmp_path / "ckpt")
+    assert result["finished"] and result["iter"] == result["total_iters"] == 10  # 5 x 2
+    best = torch.load(result["checkpoint"], weights_only=False)
+    assert "4px" in best["val"] and best["cfg"]["model"]["base"] == 4
+    last = torch.load(result["last"], weights_only=False)
+    assert (last["epoch"], last["step"], last["finished"]) == (2, 0, True)
+
+
+def test_time_guard_stops_cleanly_and_resume_matches_one_run(tmp_path) -> None:
+    frames = make_frames(tmp_path / "frames", moving_ball(16))
+    whole = train(tiny_cfg(epochs=2), frames, tmp_path / "whole")
+    cut = train(tiny_cfg(epochs=2, time_limit_hours=1e-9), frames, tmp_path / "cut")
+    assert cut["stopped"] == "time limit" and not cut["finished"]
+    assert cut["iter"] == 3  # stopped mid-epoch, right after timing was measured
+    last = torch.load(cut["last"], weights_only=False)
+    assert (last["epoch"], last["step"]) == (0, 3)
+    resumed = train(tiny_cfg(), frames, tmp_path / "cut", resume=cut["last"])
+    assert resumed["finished"] and resumed["iter"] == 10
+    a = torch.load(whole["last"], weights_only=False)["model"]
+    b = torch.load(resumed["last"], weights_only=False)["model"]
+    for k in a:
+        assert torch.allclose(a[k].float(), b[k].float(), atol=1e-5), k
+
+
+def test_auto_epochs_and_schedule() -> None:
+    assert pick_epochs(8 * 3600, 1700) == 16 and pick_epochs(10, 1000) == 1
+    assert cosine_lr(1e-3, 0, None) == 1e-3 == cosine_lr(1e-3, 0, 100)
+    assert cosine_lr(1e-3, 50, 100) == pytest.approx(5e-4) and cosine_lr(1e-3, 100, 100) == 0
+
+
+def test_auto_epochs_run(tmp_path) -> None:
+    frames = make_frames(tmp_path / "frames", moving_ball(16))
+    result = train(tiny_cfg(epochs="auto", target_hours=1e-9), frames, tmp_path / "ckpt")
+    assert result["epochs"] == 1 and result["iter"] == 5 and result["finished"]
+
+
+def test_yolo_eval_uses_tracknet_targets_and_scales(tmp_path) -> None:
+    extract(SAMPLE, "FinalF_1", 0, 20, tmp_path, DATA / "labels", (512, 288))
+    ds = BallDataset(tmp_path, ranges={"FinalF_1": [[0, 20]]})
+    truth = {b.frame: b for b in read_ball_labels("FinalF_1", 0, 20, DATA / "labels")}
+    seen = []
+
+    def perfect(img):  # a detector that knows the answer, in 1280x720 pixels
+        assert img.shape == (720, 1280, 3)
+        b = truth[[t for _, t in ds.samples][len(seen)]]
+        seen.append(b.frame)
+        return (b.centre[0] * 1280 / 1920, b.centre[1] * 720 / 1080, 0.9) if b.visible else None
+
+    m = evaluate_yolo(perfect, ds, {"FinalF_1": SAMPLE}, (1280, 720))
+    assert m["samples"] == len(ds) == len(seen)
+    assert m["4px"]["f1"] == 1.0 and m["4px"]["not_visible"]["false_alarm_rate"] == 0.0
+    assert m["by_conf"]["0.7"]["f1_4px"] == 1.0 and m["ms_per_frame"] is not None
 
 
 def test_yolo_export_boxes_and_negatives(tmp_path) -> None:
