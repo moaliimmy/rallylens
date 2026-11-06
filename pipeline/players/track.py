@@ -9,7 +9,8 @@ No training. Per frame:
    spectators, referees and ball kids.
 3. IdKeeper maps tracker IDs to our 4 fixed player IDs (see its docstring): known tracks
    keep their ID, a new track takes the ID of the missing player it best matches, and a
-   new track when nobody is missing is ignored for good (a 5th person or a reflection).
+   new track when nobody is missing is ignored (a 5th person or a reflection), and a
+   bystander at the court edge (still, outside the lines) is dropped from its slot.
    A player the tracker loses keeps their last box for up to hold_s, flagged held.
    `side` is measured every frame from the foot point (held boxes keep their last side).
 
@@ -20,6 +21,7 @@ Usage: python -m pipeline.players.track --video VIDEO --out DIR [--start 0 --end
 """
 
 import argparse
+from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -28,6 +30,7 @@ import numpy as np
 from scipy.optimize import linear_sum_assignment
 
 from pipeline.court.homography import (
+    COURT_LENGTH_M,
     COURT_WIDTH_M,
     NET_Y_M,
     foot_point,
@@ -93,6 +96,12 @@ def left_of_partner(people: list[Person]) -> dict[int, bool]:
     return left
 
 
+def outside_lines_m(court: Point) -> float:
+    """How far a point is outside the court lines (<= 0 inside)."""
+    x, y = court
+    return max(-x, x - COURT_WIDTH_M, -y, y - COURT_LENGTH_M)
+
+
 def _dist(a: Point, b: Point) -> float:
     return ((a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2) ** 0.5
 
@@ -146,6 +155,13 @@ class IdKeeper:
        eligible, and takes over if that player's own track dies.
     6. A missing player keeps their last box for up to hold_s after their last observation,
        flagged held.
+    7. Bystanders: a track seen for at least bystander_window_s that stayed within
+       bystander_still_m over that window, with its foot point more than bystander_out_m
+       outside the court lines (inside the margins, e.g. a photographer behind the far
+       baseline), is not a player. Real players near the walls move, and the walls stand on
+       the lines. A bystander is skipped while it stays like that; if it held a player's ID,
+       that ID is freed (reason "bystander") and ignored tracks get another chance, the most
+       active first.
 
     Tracker IDs of None (unconfirmed detections) can fill a missing player for one frame
     but are never linked.
@@ -156,6 +172,9 @@ class IdKeeper:
     hold_s: float = 1.0
     release_s: float = 3.0
     dup_dist_m: float = 0.5
+    bystander_window_s: float = 3.0
+    bystander_still_m: float = 0.5
+    bystander_out_m: float = 0.2
     slots: dict[int, Slot] = field(default_factory=lambda: {pid: Slot() for pid in (1, 2, 3, 4)})
     ignored: set[int] = field(default_factory=set)
     events: list[dict] = field(default_factory=list)  # every ID (re)assignment
@@ -164,6 +183,9 @@ class IdKeeper:
     held_boxes: int = 0
     processed: int = 0  # frames seen so far
     prev_t: float | None = None  # time (s) of the previous processed frame
+    history: dict[int, deque] = field(default_factory=dict)  # track -> (t, x, y), last window
+    bystanders: set[int] = field(default_factory=set)  # tracks that were bystanders (ever)
+    freed: set[int] = field(default_factory=set)  # player IDs freed from a bystander
 
     def reach_m(self, t: float) -> float:
         """How far a player can move between the previous processed frame and this one."""
@@ -202,7 +224,7 @@ class IdKeeper:
         for pool, reason in ((never, "cut" if cut else "initial"), (released, "released")):
             for pid in slot_order(person.court, left):
                 if pid in pool:
-                    return pid, reason
+                    return pid, "bystander" if pid in self.freed and not cut else reason
         return None
 
     def _link(
@@ -223,6 +245,65 @@ class IdKeeper:
                 }
             )
             slot.track_id = tid
+
+    def _observe(self, t: float, people: list[Person]) -> None:
+        """Keep each track's positions over the last bystander_window_s."""
+        seen = set()
+        for p in people:
+            tid = p.detection.track_id
+            if tid is None:
+                continue
+            seen.add(tid)
+            hist = self.history.setdefault(tid, deque())
+            hist.append((t, *p.court))
+            # keep one point at or before the window start, so coverage can be checked
+            while len(hist) > 1 and hist[1][0] <= t - self.bystander_window_s + EPS_S:
+                hist.popleft()
+        for tid in [k for k, h in self.history.items() if k not in seen]:
+            if t - self.history[tid][-1][0] > self.bystander_window_s:
+                del self.history[tid]
+
+    def movement_m(self, tid: int) -> float:
+        """Extent (bounding-box diagonal) of a track's foot points over the window."""
+        hist = self.history.get(tid)
+        if not hist:
+            return 0.0
+        a = np.array([(x, y) for _, x, y in hist])
+        return float(np.linalg.norm(a.max(axis=0) - a.min(axis=0)))
+
+    def is_bystander(self, tid: int | None, t: float) -> bool:
+        hist = self.history.get(tid) if tid is not None else None
+        if not hist or t - hist[0][0] < self.bystander_window_s - EPS_S:
+            return False  # not seen for a whole window yet
+        x, y = np.median([(x, y) for _, x, y in hist], axis=0)
+        return (
+            self.movement_m(tid) < self.bystander_still_m
+            and outside_lines_m((x, y)) > self.bystander_out_m
+        )
+
+    def _drop_bystanders(self, frame: int, t: float, people: list[Person]) -> list[Person]:
+        """Remove bystanders from this frame's people; free any ID one of them holds."""
+        out = {p.detection.track_id for p in people if self.is_bystander(p.detection.track_id, t)}
+        if not out:
+            return people
+        self.bystanders |= out
+        for pid, slot in self.slots.items():
+            if slot.track_id in out:
+                self.events.append(
+                    {
+                        "frame": frame,
+                        "player_id": pid,
+                        "old_track": slot.track_id,
+                        "new_track": None,
+                        "reason": "bystander",
+                        "distance_m": None,
+                    }
+                )
+                self.slots[pid] = Slot()
+                self.freed.add(pid)
+        if self.freed:  # a 5th person ignored while the bystander held the ID may be a player
+            self.ignored -= {p.detection.track_id for p in people}
+        return [p for p in people if p.detection.track_id not in out]
 
     def _ignore_or_keep(self, person: Person, assigned: dict[int, Person]) -> None:
         """Nobody is missing: a new track is a 5th person / reflection unless a duplicate."""
@@ -247,6 +328,8 @@ class IdKeeper:
         image looked suspicious (weaker evidence)."""
         after_warmup = self.processed == 1
         self.processed += 1
+        self._observe(t, people)
+        people = self._drop_bystanders(frame, t, people)
         before_cut: dict[int, int | None] = {}
         forced = bool(image_cut) and self.processed > 1
         if forced:
@@ -254,6 +337,7 @@ class IdKeeper:
             self.cut_sources.append("image")
             before_cut = {pid: s.track_id for pid, s in self.slots.items()}
             self.slots = {pid: Slot() for pid in self.slots}
+            self.freed.clear()
         linked = {s.track_id: pid for pid, s in self.slots.items() if s.track_id is not None}
         assigned: dict[int, Person] = {}
         new: list[Person] = []
@@ -296,8 +380,11 @@ class IdKeeper:
                 before_cut[pid] = self.slots[pid].track_id
                 self.slots[pid] = Slot()
 
-        # 4./5. Slot-based fills, then ignore 5th people.
+        # 4./5. Slot-based fills, then ignore 5th people. A freed ID goes to the most active
+        # track first (players move; a 5th person standing around doesn't).
         left = left_of_partner(people)
+        if self.freed:
+            leftover.sort(key=lambda p: self.movement_m(p.detection.track_id), reverse=True)
         for p in leftover:
             missing = [pid for pid in self.slots if pid not in assigned]
             if not missing:
@@ -309,6 +396,7 @@ class IdKeeper:
             pid, reason = choice
             self._link(frame, pid, p, reason, before_cut.get(pid))
             assigned[pid] = p
+            self.freed.discard(pid)
 
         boxes = []
         for pid, p in assigned.items():
@@ -344,6 +432,7 @@ class IdKeeper:
             "reassociations": sum(1 for e in self.events if e["reason"] in ("nearest", "released")),
             "cuts": len(self.cuts),
             "ignored_tracks": len(self.ignored),
+            "bystander_tracks": len(self.bystanders),
         }
 
 
