@@ -264,3 +264,57 @@ def test_tracker_cut_needs_suspicious_image_when_detector_runs() -> None:
         people = in_court([det(x, y, tid) for tid, (x, y) in jump.items()], H, 0.3, 1.5)
         keeper.update(4, 4 / FPS, people, image_cut=False, suspicious=suspicious)
         assert keeper.cuts == expected
+
+
+# --- bystanders --------------------------------------------------------------------------
+
+PHOTOGRAPHER = (9.97, -0.83)  # FinalF: behind the far baseline, inside the 1.5 m end margin
+
+
+def run_frames(keeper: IdKeeper, frames, tracks_at, dt: float = 1 / FPS) -> None:
+    for f in frames:
+        people = in_court([det(x, y, tid) for tid, (x, y) in tracks_at(f).items()], H, 0.3, 1.5)
+        keeper.update(f, f * dt, people)
+
+
+def test_still_bystander_outside_the_lines_gives_its_id_to_the_real_player() -> None:
+    keeper = IdKeeper()
+    three = {k: v for k, v in START.items() if k != 13}  # far-right player not detected yet
+
+    def tracks(f):
+        return {**three, 50: PHOTOGRAPHER} if f < 5 else {**three, 50: PHOTOGRAPHER, 13: (7, 4)}
+
+    run_frames(keeper, range(5), tracks)
+    assert 50 in ids_by_track(keeper)  # nothing to tell it apart yet: it takes a slot
+    run_frames(keeper, range(5, 100), tracks)  # 3 s of standing still
+    ids = ids_by_track(keeper)
+    assert 50 not in ids and 50 in keeper.bystanders
+    assert ids[13] in (3, 4)  # the real player, who was ignored as a 5th person, takes it
+    assert any(e["reason"] == "bystander" and e["old_track"] == 50 for e in keeper.events)
+    assert keeper.stats()["bystander_tracks"] == 1
+
+
+def test_still_players_inside_or_at_the_wall_are_kept() -> None:
+    """At a serve players stand still for seconds: inside the lines, or against the back
+    wall where the foot point can land a little outside the line."""
+    keeper = IdKeeper()
+    still = {10: (2, 17), 11: (8, 20.1), 12: (3, 3), 13: (7, 0.0)}
+    run_frames(keeper, range(150), lambda f: still)  # 5 s
+    assert set(ids_by_track(keeper)) == set(still) and not keeper.bystanders
+
+
+def test_moving_person_outside_the_lines_is_not_a_bystander() -> None:
+    keeper = IdKeeper()
+    three = {k: v for k, v in START.items() if k != 13}
+    run_frames(keeper, range(150), lambda f: {**three, 50: (8.5 + (f % 60) / 40, -0.8)})
+    assert 50 in ids_by_track(keeper) and not keeper.bystanders
+
+
+def test_bystander_window_is_in_seconds() -> None:
+    """Stride 6 (0.2 s per frame): not a bystander before 3 s, a bystander after."""
+    keeper = IdKeeper()
+    three = {k: v for k, v in START.items() if k != 13}
+    run_frames(keeper, range(15), lambda f: {**three, 50: PHOTOGRAPHER}, dt=0.2)  # 2.8 s
+    assert 50 in ids_by_track(keeper)
+    run_frames(keeper, range(15, 17), lambda f: {**three, 50: PHOTOGRAPHER}, dt=0.2)  # 3.2 s
+    assert 50 not in ids_by_track(keeper) and 50 in keeper.bystanders

@@ -38,6 +38,9 @@ class PlayersStage(Stage):
             hold_s=self.cfg["hold_s"],
             release_s=self.cfg["release_s"],
             dup_dist_m=self.cfg["dup_dist_m"],
+            bystander_window_s=self.cfg["bystander_window_s"],
+            bystander_still_m=self.cfg["bystander_still_m"],
+            bystander_out_m=self.cfg["bystander_out_m"],
         )
         self.stats = {"detections": 0, "outside_court": 0}
         self.last_t: float | None = None

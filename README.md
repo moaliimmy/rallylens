@@ -21,6 +21,21 @@ If activation is blocked, run `Set-ExecutionPolicy -Scope CurrentUser RemoteSign
 
 The default `torch` install runs on CPU only, which is fine because training runs on Kaggle/Colab.
 
+### Dataset location
+
+`dataset_root` (the PadelTracker100 folder) comes from `configs/paths.yaml`. To use your own path, copy it to `configs/paths.local.yaml` (gitignored) and edit it there. The environment variable `RALLYLENS_DATASET_ROOT` overrides both, which is the easiest way on Kaggle/Colab:
+
+```bash
+export RALLYLENS_DATASET_ROOT=/kaggle/input/notebooks/aliujtfrh/pt100-data/pt100   # shell
+```
+
+```python
+# in a notebook, before importing pipeline code
+import os
+
+os.environ["RALLYLENS_DATASET_ROOT"] = "/kaggle/input/notebooks/aliujtfrh/pt100-data/pt100"
+```
+
 ## Commands
 
 ```powershell

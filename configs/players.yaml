@@ -13,3 +13,6 @@ max_player_speed_mps: 8.0  # reach = max(reassoc_min_dist_m, max_player_speed_mp
 release_s: 3.0  # after a player has been missing this long, a new track may take their ID by slot, at any distance
 dup_dist_m: 0.5  # a new track this close to a tracked player is a duplicate of them, not a 5th person
 track_buffer_s: 2.0  # ByteTrack keeps lost tracks this long (its buffer is set in updates from the frame rate)
+bystander_window_s: 3.0  # a track still for this long (seconds) ...
+bystander_still_m: 0.5  # ... moving less than this (extent of its foot points, metres) ...
+bystander_out_m: 0.2  # ... with its foot point this far outside the court lines is a bystander, not a player
