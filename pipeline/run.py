@@ -97,7 +97,9 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
     # Imported here so `--help` and the stage list work without loading torch.
     from pipeline.court.draw import write_court_video, write_heatmaps
     from pipeline.court.stage import CourtStage
+    from pipeline.cuts import CutStage
     from pipeline.data.padeltracker import convert
+    from pipeline.players.identity import IdentityStage
     from pipeline.players.stage import PlayersStage
     from pipeline.pose.stage import PoseStage
     from pipeline.runner import JsonFileSink, Runner
@@ -134,14 +136,20 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
                 shots.save(out / "shots.json")
                 written.add("shots.json")
 
-    stages = [PlayersStage()]
+    # Scene cuts first (they reset the tracker), identity last (it needs pose and positions).
+    stages = [CutStage(), PlayersStage()]
     if ball is not None:
         stages.append(ReplayStage("ball", ball))
     if "pose" in args.stages:
         stages.append(PoseStage())
     if "court" in args.stages:
         stages.append(CourtStage())
-    configs = {"players": {"corners": args.corners}, "court": {"corners": corners, "ball": ball}}
+    stages.append(IdentityStage())
+    configs = {
+        "players": {"corners": args.corners},
+        "court": {"corners": corners, "ball": ball},
+        "identity": {"corners": corners},
+    }
     sink = JsonFileSink(out)
     result = Runner(source, stages, [sink], configs).run()
     written |= set(sink.files)
@@ -149,9 +157,13 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
     players_stats = result["stages"]["players"]
     events = {
         "cut_frames": players_stats.pop("cut_frames"),
+        "cut_sources": players_stats.pop("cut_sources"),
         "events": players_stats.pop("id_events"),
     }
     (out / "id_events.json").write_text(json.dumps(events, indent=2), encoding="utf-8")
+    identity = result["stages"]["identity"].pop("segments")
+    (out / "identity.json").write_text(json.dumps(identity, indent=2), encoding="utf-8")
+    result["stages"]["cuts"].pop("image_cut_frames")
     report["runner"] = {k: v for k, v in result.items() if k != "stages"}
     report.update(result["stages"])
 
@@ -183,6 +195,8 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
 def run_live(args: argparse.Namespace) -> dict[str, Any]:
     """Players + court on a live stream, printing fps once per second."""
     from pipeline.court.stage import CourtStage
+    from pipeline.cuts import CutStage
+    from pipeline.players.identity import IdentityStage
     from pipeline.players.stage import PlayersStage
     from pipeline.runner import CallbackSink, Runner
     from pipeline.sources import LiveSource
@@ -207,8 +221,13 @@ def run_live(args: argparse.Namespace) -> dict[str, Any]:
             )
 
     corners = load_corners(args.corners)
-    configs = {"players": {"corners": args.corners}, "court": {"corners": corners}}
-    return Runner(source, [PlayersStage(), CourtStage()], [CallbackSink(show)], configs).run()
+    configs = {
+        "players": {"corners": args.corners},
+        "court": {"corners": corners},
+        "identity": {"corners": corners},
+    }
+    stages = [CutStage(), PlayersStage(), CourtStage(), IdentityStage()]
+    return Runner(source, stages, [CallbackSink(show)], configs).run()
 
 
 def print_report(report: dict[str, Any]) -> None:

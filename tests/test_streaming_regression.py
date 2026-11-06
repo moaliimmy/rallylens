@@ -1,7 +1,9 @@
-"""The frame-by-frame pipeline must give the same output as before the refactor.
+"""The frame-by-frame pipeline must keep giving the same output.
 
-tests/data/golden/ holds the output of the old (whole-file) pipeline on frames 0-59 of the
-test clip, made before refactor/streaming:
+tests/data/golden/ holds the pipeline's output on frames 0-59 of the test clip. It was made
+by the old (whole-file) pipeline before refactor/streaming and regenerated on feat/identity,
+where player ids became identities (s1: the two near players swap ids 1 and 2) and
+id_events.json gained cut_sources:
 - s1: stride 1, players + pose + court, with the GT ball;
 - s2: stride 2, players + court.
 Needs the YOLO weights in weights_dir (skipped otherwise, e.g. in CI); about 20 s on a CPU.

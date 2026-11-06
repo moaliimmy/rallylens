@@ -45,6 +45,12 @@ class Stage(ABC):
         """Whole-run stats; the default has none."""
         return {}
 
+    def rewrite(self, name: str, frame_idx: int, result: Any) -> Any:
+        """Called at the end of an offline run on every stage's per-frame results (name =
+        that stage) before the contract files are built, so a stage that only knows the
+        answer at the end (e.g. identity) can correct earlier results. Default: unchanged."""
+        return result
+
     def null_result(self, frame_idx: int) -> Any:
         """Result for a frame that wasn't processed (skipped by stride, or dropped live)."""
         return None

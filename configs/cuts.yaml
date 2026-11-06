@@ -1,0 +1,13 @@
+# Image-based scene-cut detector (pipeline/cuts.py). Times in seconds.
+size: [160, 90]  # frames are compared at this size
+hist_bins: [16, 8]  # HSV histogram: hue, saturation
+hist_weight: 10.0  # score = grey mean abs diff + hist_weight x histogram distance
+window_s: 2.0  # baseline = median score over this many recent seconds
+cut_ratio: 4.3  # cut if score >= threshold x baseline; threshold = cut_ratio for frames 1/30 s apart
+min_score: 1.0  # ... and score >= this
+soft_ratio: 2.0  # "suspicious" (lets the tracker's own cut rule fire) above this ratio
+min_gap_s: 0.5  # at most one cut per this many seconds
+min_history: 3  # scores needed before the baseline is trusted
+baseline_floor: 0.1
+ref_dt_s: 0.0333333  # cut_ratio and soft_ratio are set for frames this far apart
+dt_exponent: 0.55  # for frames dt apart: threshold = 1 + (ratio - 1) x (ref_dt_s / dt) ** dt_exponent
