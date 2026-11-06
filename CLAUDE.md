@@ -22,7 +22,7 @@ RallyLens supports offline (video file) and live (stream) analysis with one pipe
 pipeline/ (Python package) · notebooks/ (Kaggle/Colab training only, import from pipeline/) · backend/ (FastAPI) · frontend/ (React + Vite + Recharts) · tests/ (pytest, tiny sample clip in tests/data/) · docker/ · .github/workflows/ · configs/ (YAML per model) · docs/
 
 ## Rules
-- Python 3.11, type hints, ruff for lint/format, pytest for tests.
+- Python 3.11 for development (3.13 supported for Kaggle/cloud), type hints, ruff for lint/format, pytest for tests.
 - No logic only in notebooks. Notebooks call pipeline/ code.
 - Never commit videos, frames or model weights (.pt). Paths come from configs/, not hard-coded.
 - Training runs on Kaggle/Colab GPUs, not locally. Log every run to Weights & Biases.
