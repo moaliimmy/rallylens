@@ -68,12 +68,17 @@ def match_predictions(
 
 @torch.no_grad()
 def predict(
-    model: TrackNet, dataset: BallDataset, device: str, threshold: float = 0.5, batch: int = 8
+    model: TrackNet,
+    dataset: BallDataset,
+    device: str,
+    threshold: float = 0.5,
+    batch: int = 8,
+    num_workers: int = 0,
 ) -> tuple[list[Point | None], list[Target]]:
     model.eval()
     preds: list[Point | None] = []
     targets: list[Target] = []
-    for x, _, meta in DataLoader(dataset, batch_size=batch):
+    for x, _, meta in DataLoader(dataset, batch_size=batch, num_workers=num_workers):
         heat = torch.sigmoid(model(x.to(device))).float().cpu().numpy()[:, 0]
         for i, h in enumerate(heat):
             d = decode_heatmap(h, threshold)
@@ -108,8 +113,9 @@ def evaluate(
     threshold: float = 0.5,
     batch: int = 8,
     timing: bool = True,
+    num_workers: int = 0,
 ) -> dict[str, Any]:
-    preds, targets = predict(model, dataset, device, threshold, batch)
+    preds, targets = predict(model, dataset, device, threshold, batch, num_workers)
     out: dict[str, Any] = {"samples": len(targets)}
     for d in dist_px:
         out[f"{d:g}px"] = match_predictions(preds, targets, d)
@@ -137,6 +143,8 @@ def main() -> None:
     parser.add_argument("--ranges-json", default=None, help="Explicit ranges instead of splits.")
     parser.add_argument("--allow-test", action="store_true", help="Final evaluation only.")
     parser.add_argument("--device", default="cpu")
+    parser.add_argument("--batch", type=int, default=8)
+    parser.add_argument("--num-workers", type=int, default=0)
     parser.add_argument("--json", type=Path, default=None, help="Also write the metrics here.")
     args = parser.parse_args()
 
@@ -152,8 +160,23 @@ def main() -> None:
         allow_test=args.allow_test,
     )
     ev = cfg["eval"]
-    m = evaluate(model, dataset, args.device, tuple(ev["dist_px"]), ev["threshold"])
-    for d in ev["dist_px"]:
+    m = evaluate(
+        model,
+        dataset,
+        args.device,
+        tuple(ev["dist_px"]),
+        ev["threshold"],
+        args.batch,
+        num_workers=args.num_workers,
+    )
+    m["checkpoint"] = {"path": str(args.checkpoint), "iter": ckpt.get("iter")}
+    print_metrics(m, ev["dist_px"], args.device)
+    if args.json:
+        args.json.write_text(json.dumps(m, indent=1), encoding="utf-8")
+
+
+def print_metrics(m: dict[str, Any], dist_px: list[float], device: str) -> None:
+    for d in dist_px:
         r = m[f"{d:g}px"]
         print(
             f"{d:g} px: P {r['precision']:.3f} R {r['recall']:.3f} F1 {r['f1']:.3f} | "
@@ -161,9 +184,7 @@ def main() -> None:
             f"no-ball false alarms {r['not_visible']['false_alarm_rate']:.3f} "
             f"({r['not_visible']['frames']} frames)"
         )
-    print(f"{m['samples']} samples, {m['ms_per_frame']} ms/frame on {args.device}")
-    if args.json:
-        args.json.write_text(json.dumps(m, indent=1), encoding="utf-8")
+    print(f"{m['samples']} samples, {m.get('ms_per_frame')} ms/frame on {device}")
 
 
 if __name__ == "__main__":

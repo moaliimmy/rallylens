@@ -70,10 +70,12 @@ export RALLYLENS_DATASET_ROOT=/kaggle/input/notebooks/aliujtfrh/pt100-data/pt100
 # 1. Frames (512x288 JPEGs) + labels.csv per match; resumable, rerun after an interruption
 python scripts/extract_frames.py --match FinalF_1 --out /kaggle/working/ball_frames
 python scripts/extract_frames.py --match FinalM_1 --out /kaggle/working/ball_frames
-# 2. Train (W&B logging if WANDB_API_KEY is set); best val F1@4px -> <out>/best.pt
-python -m pipeline.ball.train --frames-dir /kaggle/working/ball_frames --out /kaggle/working/tracknet --device cuda
+# 2. Train (W&B logging if WANDB_API_KEY is set). Epochs "auto": timed after 200 iterations
+#    to fit --target-hours. Every epoch: <out>/last.pt + <out>/best.pt (best val F1@4px).
+#    --time-limit-hours stops cleanly; --resume <previous out>/last.pt continues the run.
+python -m pipeline.ball.train --frames-dir /kaggle/working/ball_frames --out /kaggle/working/tracknet --device cuda --target-hours 8 --time-limit-hours 11
 # 3. Evaluate: P/R/F1 at 4 and 8 px (512x288), visible vs no-ball frames, ms/frame
 python -m pipeline.ball.evaluate --checkpoint /kaggle/working/tracknet/best.pt --frames-dir /kaggle/working/ball_frames --device cuda
 ```
 
-Baseline: `python scripts/make_yolo_ball_dataset.py --out /kaggle/working/yolo_ball`, then `yolo detect train data=/kaggle/working/yolo_ball/dataset.yaml model=yolo11n.pt imgsz=1280`.
+Baseline: `python scripts/make_yolo_ball_dataset.py --out /kaggle/working/yolo_ball`, then `yolo detect train data=/kaggle/working/yolo_ball/dataset.yaml model=yolo11n.pt imgsz=1280`. Score it on exactly TrackNet's val frames and metrics (centres scaled to 512x288): `python -m pipeline.ball.yolo_eval --weights <run>/weights/best.pt --frames-dir /kaggle/working/ball_frames --device 0`.
