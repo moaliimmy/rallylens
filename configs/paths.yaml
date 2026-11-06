@@ -4,3 +4,4 @@ dataset_root: E:/datasets/PadelTracker100
 # Relative paths are relative to the repo root.
 court_dir: configs/court  # court corners per video, from scripts/pick_corners.py
 weights_dir: models  # downloaded / trained model weights (gitignored)
+ball_frames_dir: data/ball_frames  # scripts/extract_frames.py output (gitignored); on Kaggle e.g. /kaggle/working/ball_frames

@@ -60,3 +60,20 @@ python scripts/bench_gpu.py --video <video.mp4> --court <corners.yaml> --device 
 ```
 
 It runs players → pose → court through the pipeline runner (no dataset_root, ground truth or `configs/paths.local.yaml` needed; YOLO weights download by name) over the whole video, or `--start/--end`. It prints ms/frame per stage, total fps and peak GPU memory for each stride/batch, and saves `bench_results.json`. Results and full-match time estimates are in [docs/benchmarks/](docs/benchmarks/README.md).
+
+## Ball model (Kaggle/Colab)
+
+TrackNetV2-style heatmap model (`pipeline/ball/`): 3 consecutive frames in, a heatmap for the last frame out (causal, so it also runs live). Settings in `configs/ball.yaml`; splits from `configs/splits.yaml` (the test split is refused until final evaluation).
+
+```bash
+export RALLYLENS_DATASET_ROOT=/kaggle/input/notebooks/aliujtfrh/pt100-data/pt100
+# 1. Frames (512x288 JPEGs) + labels.csv per match; resumable, rerun after an interruption
+python scripts/extract_frames.py --match FinalF_1 --out /kaggle/working/ball_frames
+python scripts/extract_frames.py --match FinalM_1 --out /kaggle/working/ball_frames
+# 2. Train (W&B logging if WANDB_API_KEY is set); best val F1@4px -> <out>/best.pt
+python -m pipeline.ball.train --frames-dir /kaggle/working/ball_frames --out /kaggle/working/tracknet --device cuda
+# 3. Evaluate: P/R/F1 at 4 and 8 px (512x288), visible vs no-ball frames, ms/frame
+python -m pipeline.ball.evaluate --checkpoint /kaggle/working/tracknet/best.pt --frames-dir /kaggle/working/ball_frames --device cuda
+```
+
+Baseline: `python scripts/make_yolo_ball_dataset.py --out /kaggle/working/yolo_ball`, then `yolo detect train data=/kaggle/working/yolo_ball/dataset.yaml model=yolo11n.pt imgsz=1280`.

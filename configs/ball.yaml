@@ -1,0 +1,31 @@
+# Ball tracking: TrackNetV2-style heatmap model (pipeline/ball/). Frames from scripts/extract_frames.py.
+frames_dir: null  # null: ball_frames_dir from configs/paths.yaml
+size: [512, 288]  # frame width, height (as extracted)
+sigma: 2.5  # target Gaussian radius, pixels (in the extracted frames)
+
+split_scheme: time_block  # or cross_match/<name>, e.g. cross_match/FinalF_1_to_FinalM_1
+train_splits: [train, train_extra]
+val_splits: [val]
+
+model:
+  in_frames: 3  # frames t-2, t-1, t -> heatmap for t (causal: works live)
+  base: 64  # channels of the first block (TrackNetV2: 64)
+
+train:
+  run_name: tracknet_v2
+  device: auto  # auto: cuda if available
+  batch: 8
+  iters: 30000
+  lr: 0.001
+  weight_decay: 0.0001
+  loss: wbce  # wbce (TrackNetV2 focal-weighted BCE) or focal (penalty-reduced, CornerNet-style)
+  val_every: 1000
+  num_workers: 2
+  augment: true
+  seed: 0
+  wandb_project: rallylens  # logged only if WANDB_API_KEY is set
+
+eval:
+  threshold: 0.5  # heatmap value for a detection
+  dist_px: [4, 8]  # match distances in 512x288 pixels (about 15 / 30 px in 1080p)
+  best_on_px: 4  # checkpoint the best val F1 at this distance

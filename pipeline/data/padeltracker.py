@@ -222,6 +222,45 @@ def _players_and_pose(
     return players_frames, pose_frames
 
 
+@dataclass(frozen=True)
+class BallLabel:
+    """The ground-truth ball of one frame. visible None = frame not labelled."""
+
+    frame: int
+    visible: bool | None
+    bbox: tuple[float, float, float, float] | None = None  # COCO x, y, w, h (pixels)
+
+    @property
+    def centre(self) -> Point | None:
+        return _centre({"bbox": self.bbox}) if self.bbox else None
+
+
+def _ball_labels(
+    frames: range,
+    labelled: set[int],
+    by_frame: dict[int, list[dict]],
+    last_ball_frame: int,
+    stats: dict[str, int],
+) -> list[BallLabel]:
+    """One BallLabel per frame. With 2-3 balls, the one closest to the last known ball."""
+    out = []
+    last: Point | None = None
+    for frame in frames:
+        if frame not in labelled or frame > last_ball_frame:
+            out.append(BallLabel(frame, None))
+            continue
+        anns = by_frame.get(frame, [])
+        if not anns:
+            out.append(BallLabel(frame, False))
+            continue
+        if len(anns) > 1:
+            stats["multi_ball_frames"] += 1
+        ann = min(anns, key=lambda a: _dist(_centre(a), last)) if last else anns[0]
+        last = _centre(ann)
+        out.append(BallLabel(frame, True, tuple(ann["bbox"])))
+    return out
+
+
 def _ball(
     frames: range,
     labelled: set[int],
@@ -230,25 +269,29 @@ def _ball(
     stats: dict[str, int],
 ) -> list[BallFrame]:
     out = []
-    last: Point | None = None
-    for frame in frames:
-        if frame not in labelled or frame > last_ball_frame:
+    for b in _ball_labels(frames, labelled, by_frame, last_ball_frame, stats):
+        if b.visible:
+            x, y = b.centre
             out.append(
-                BallFrame(frame=frame, x=None, y=None, visible=None, conf=None, interpolated=False)
+                BallFrame(frame=b.frame, x=x, y=y, visible=True, conf=1.0, interpolated=False)
             )
-            continue
-        centres = [_centre(a) for a in by_frame.get(frame, [])]
-        if not centres:
+        else:
             out.append(
-                BallFrame(frame=frame, x=None, y=None, visible=False, conf=None, interpolated=False)
+                BallFrame(
+                    frame=b.frame, x=None, y=None, visible=b.visible, conf=None, interpolated=False
+                )
             )
-            continue
-        if len(centres) > 1:
-            stats["multi_ball_frames"] += 1
-        x, y = min(centres, key=lambda c: _dist(c, last)) if last else centres[0]
-        last = (x, y)
-        out.append(BallFrame(frame=frame, x=x, y=y, visible=True, conf=1.0, interpolated=False))
     return out
+
+
+def read_ball_labels(match: str, start: int, end: int, labels_dir: Path) -> list[BallLabel]:
+    """Ground-truth balls for frames start..end of a match, with the converter's rules
+    (streamed, so long ranges use little memory)."""
+    labelled, by_frame = read_coco(label_path(labels_dir, match, "ball"), start, end)
+    stats: dict[str, int] = defaultdict(int)
+    return _ball_labels(
+        range(start, end + 1), labelled, by_frame, MATCHES[match].last_ball_frame, stats
+    )
 
 
 def _runs(frames: range, rows: dict[int, str | None]) -> Iterator[tuple[str, int, int]]:
