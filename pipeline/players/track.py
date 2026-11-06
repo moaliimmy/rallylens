@@ -160,6 +160,7 @@ class IdKeeper:
     ignored: set[int] = field(default_factory=set)
     events: list[dict] = field(default_factory=list)  # every ID (re)assignment
     cuts: list[int] = field(default_factory=list)  # frames where a scene cut was detected
+    cut_sources: list[str] = field(default_factory=list)  # "image" or "tracker", per cut
     held_boxes: int = 0
     processed: int = 0  # frames seen so far
     prev_t: float | None = None  # time (s) of the previous processed frame
@@ -230,10 +231,29 @@ class IdKeeper:
         if tid is not None and not duplicate:
             self.ignored.add(tid)
 
-    def update(self, frame: int, t: float, people: list[Person]) -> list[PlayerBox]:
-        """frame: video frame number; t: its time in seconds (from the source)."""
+    def update(
+        self,
+        frame: int,
+        t: float,
+        people: list[Person],
+        image_cut: bool | None = None,
+        suspicious: bool = False,
+    ) -> list[PlayerBox]:
+        """frame: video frame number; t: its time in seconds (from the source).
+
+        image_cut: the image-based cut detector's decision for this frame (None: no
+        detector). True resets all 4 players (reassigned by slot, reason "cut"), even if
+        tracks survived the cut. False allows the tracker's own cut rule only when the
+        image looked suspicious (weaker evidence)."""
         after_warmup = self.processed == 1
         self.processed += 1
+        before_cut: dict[int, int | None] = {}
+        forced = bool(image_cut) and self.processed > 1
+        if forced:
+            self.cuts.append(frame)
+            self.cut_sources.append("image")
+            before_cut = {pid: s.track_id for pid, s in self.slots.items()}
+            self.slots = {pid: Slot() for pid in self.slots}
         linked = {s.track_id: pid for pid, s in self.slots.items() if s.track_id is not None}
         assigned: dict[int, Person] = {}
         new: list[Person] = []
@@ -260,10 +280,18 @@ class IdKeeper:
         # 3. Scene cut: players still unexplained and new tracks still unused.
         unexplained = [pid for pid in linked.values() if pid not in assigned]
         new_tracks = {p.detection.track_id for p in leftover} - {None}
-        before_cut: dict[int, int | None] = {}
-        cut = not after_warmup and len(unexplained) >= 2 and len(new_tracks) >= 2
-        if cut:
+        tracker_allowed = image_cut is None or suspicious
+        tracker_cut = (
+            not forced
+            and not after_warmup
+            and tracker_allowed
+            and len(unexplained) >= 2
+            and len(new_tracks) >= 2
+        )
+        cut = forced or tracker_cut
+        if tracker_cut:
             self.cuts.append(frame)
+            self.cut_sources.append("tracker")
             for pid in unexplained:
                 before_cut[pid] = self.slots[pid].track_id
                 self.slots[pid] = Slot()

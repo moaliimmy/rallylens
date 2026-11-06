@@ -9,7 +9,7 @@ Every pipeline stage writes one JSON file into the output directory. The next st
 - **Missing values are `null`, never `0`.** A `0` always means a real zero. Nullable keys are still always present.
 - **Frames.** Frame numbers are always absolute, 0-based video frame numbers, in every file. A file can cover part of a video: per-frame files have exactly one entry per frame from `video.start_frame` to `video.start_frame + n_frames - 1`, in order.
 - **Not labelled is not empty.** A per-frame value of `null` (`players`, `poses`, ball `visible`, court `players`) means the frame has no labels or wasn't processed. An empty list or `visible: false` means it was looked at and nothing was there. Ground-truth files need this for frames the dataset doesn't label.
-- **Players.** `player_id` (1–4) is a person's **identity**: the same player keeps the same id for the whole video, even when partners cross or teams change ends. `side` (`near`/`far`) is measured **per frame**, so it changes when a player changes ends; it is never implied by the id. A player who is not found in a frame is left out of that frame's list.
+- **Players.** `player_id` (1–4) is a person's **identity** and says their team and role: **1 = team A drive, 2 = team A revés, 3 = team B drive, 4 = team B revés**. Team A is the team on the near side in the first segment (stretch between scene cuts) with enough frames; drive plays mostly on the right half from their own team's view, revés on the left. The same player keeps the same id for the whole video, even when partners cross or teams change ends. `side` (`near`/`far`) is fixed per player within a segment (players can't cross the net) and changes when teams change ends; it is never implied by the id. A player who is not found in a frame is left out of that frame's list. How ids are decided (team from kit colour, role from court position): `pipeline/players/identity.py`.
 - **Ground-truth IDs are positional.** PadelTracker100 has no identities, so the GT converter (`pipeline/data/padeltracker.py`) assigns ids by court position (near-left 1, near-right 2, far-left 3, far-right 4). Those ids swap when partners cross and don't meet the definition above. Detection metrics against GT are fine, but **ID metrics (ID changes, identity accuracy) are only valid on hand-labelled identity segments.**
 - **Confidence.** `conf` is always in `[0, 1]`.
 - **No extra keys.** Unknown keys are rejected.
@@ -35,7 +35,7 @@ Every pipeline stage writes one JSON file into the output directory. The next st
 |---|---|---|
 | `frame` | int | Frame index. |
 | `players` | list \| null | Players detected in this frame (0–4 entries, unique `player_id`); `null` if the frame isn't labelled. |
-| `players[].player_id` | int 1–4 | Player identity, the same for the whole video (positional in converted GT; see Conventions). |
+| `players[].player_id` | int 1–4 | Player identity: 1/2 = team A drive/revés, 3/4 = team B drive/revés; the same for the whole video (positional in converted GT; see Conventions). |
 | `players[].bbox` | [x1, y1, x2, y2] | Bounding box corners in pixels (top-left, bottom-right). |
 | `players[].conf` | float | Detection confidence. |
 | `players[].side` | `"near"` \| `"far"` | Half of the court the player is on in this frame, relative to the camera. |

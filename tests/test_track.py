@@ -243,3 +243,24 @@ def test_hold_is_in_seconds_at_any_stride() -> None:
 def test_bytetrack_buffer_in_seconds() -> None:
     assert [buffer_updates(2.0, s / 30) for s in (1, 2, 6)] == [60, 30, 10]
     assert buffer_updates(2.0, 0) == 1
+
+
+def test_image_cut_resets_all_players_even_if_tracks_survive() -> None:
+    """FinalF 12888: a broadcast cut where 3 of 4 tracks carried on across it."""
+    keeper = started()
+    step(keeper, 2, START)
+    after = {10: (8, 17), 11: (2, 16), 12: (7, 3), 30: (3, 4)}  # tracks 10-12 survived
+    people = in_court([det(x, y, tid) for tid, (x, y) in after.items()], H, 0.3, 1.5)
+    keeper.update(4, 4 / FPS, people, image_cut=True)
+    assert keeper.cuts == [4] and keeper.cut_sources == ["image"]
+    assert ids_by_track(keeper) == {11: 1, 10: 2, 30: 3, 12: 4}  # by slot, not by old track
+
+
+def test_tracker_cut_needs_suspicious_image_when_detector_runs() -> None:
+    jump = {20: (5.0, 19.5), 21: (4.5, 12.5), 22: (5.0, 0.5), 23: (5.5, 7.0)}  # a "cut"
+    for suspicious, expected in ((False, []), (True, [4])):
+        keeper = started()
+        step(keeper, 2, START)
+        people = in_court([det(x, y, tid) for tid, (x, y) in jump.items()], H, 0.3, 1.5)
+        keeper.update(4, 4 / FPS, people, image_cut=False, suspicious=suspicious)
+        assert keeper.cuts == expected

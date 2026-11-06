@@ -1,0 +1,10 @@
+# Player identity from kit colour and court position (pipeline/players/identity.py).
+pixels_per_frame: 120  # torso pixels sampled per player per frame (size-independent)
+max_pixels_per_slot: 6000  # per player per segment (random subset kept)
+k: 3  # colours in a palette (weighted k-means in Lab)
+min_sat_weight: 0.2  # pixel weight = this + HSV saturation (0-1)
+min_kpt_conf: 0.3  # shoulder/hip keypoints needed for the torso polygon
+template_min_s: 2.0  # each player needs this many seconds in a segment to learn templates
+min_margin: 3.0  # flag weak_colour if the other side-consistent split is this close (Lab units)
+learn_margin: 10.0  # A-far / B-near templates come from a segment with no flags and at least this margin
+min_role_split: 0.6  # flag close_role if drive's share of right-half time is under 60%

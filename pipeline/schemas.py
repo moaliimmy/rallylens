@@ -90,9 +90,11 @@ class StageFile(Schema):
 class PlayerBox(Schema):
     """One player in one frame.
 
-    player_id is the person's identity: the same player keeps the same id for the whole
-    video, even when partners cross or teams change ends. side is measured per frame from
-    where the player stands, so it changes when they change ends.
+    player_id is the person's identity: 1 = team A drive, 2 = team A revés, 3 = team B
+    drive, 4 = team B revés (team A = near team in the first segment; see
+    pipeline/players/identity.py). The same player keeps the same id for the whole video,
+    even when partners cross or teams change ends. side is fixed per player within a segment
+    (between scene cuts) and changes when they change ends.
 
     Ground truth converted from PadelTracker100 uses positional ids instead (see
     pipeline/data/padeltracker.py), so ID metrics against it are only valid on

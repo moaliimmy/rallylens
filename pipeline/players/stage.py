@@ -59,7 +59,9 @@ class PlayersStage(Stage):
                 tracker.max_frames_lost = updates
         self.last_t = t
 
-    def _frame_result(self, frame_idx: int, t: float, result) -> PlayersFrame:
+    def _frame_result(
+        self, frame_idx: int, t: float, result, context: dict[str, Any]
+    ) -> PlayersFrame:
         cfg = self.cfg
         boxes = result.boxes
         ids = boxes.id.int().tolist() if boxes.id is not None else [None] * len(boxes)
@@ -70,7 +72,18 @@ class PlayersStage(Stage):
         people = in_court(detections, self.h, cfg["court_side_margin_m"], cfg["court_end_margin_m"])
         self.stats["detections"] += len(detections)
         self.stats["outside_court"] += len(detections) - len(people)
-        return PlayersFrame(frame=frame_idx, players=self.keeper.update(frame_idx, t, people))
+        cuts = context.get("cuts")  # image-based cut detector (pipeline/cuts.py), if running
+        n_cuts = len(self.keeper.cuts)
+        boxes = self.keeper.update(
+            frame_idx,
+            t,
+            people,
+            image_cut=cuts.is_cut if cuts is not None else None,
+            suspicious=cuts.suspicious if cuts is not None else False,
+        )
+        if len(self.keeper.cuts) > n_cuts:
+            context["segment_start"] = True  # tells later stages (identity) a new segment began
+        return PlayersFrame(frame=frame_idx, players=boxes)
 
     def process(self, frame_idx: int, frame: np.ndarray, context: dict[str, Any]) -> PlayersFrame:
         cfg = self.cfg
@@ -87,7 +100,7 @@ class PlayersStage(Stage):
             device=cfg["device"],
             verbose=False,
         )[0]
-        return self._frame_result(frame_idx, t, result)
+        return self._frame_result(frame_idx, t, result, context)
 
     def _make_tracker(self):
         from ultralytics.trackers.byte_tracker import BYTETracker
@@ -131,7 +144,7 @@ class PlayersStage(Stage):
         for frame_idx, context, result in zip(frame_idxs, contexts, results, strict=True):
             t = context["timestamp"]
             self._set_track_buffer(t)
-            out.append(self._frame_result(frame_idx, t, self._track(result)))
+            out.append(self._frame_result(frame_idx, t, self._track(result), context))
         return out
 
     def finalize(self) -> dict[str, Any]:
@@ -140,6 +153,7 @@ class PlayersStage(Stage):
             **self.keeper.stats(),
             "id_events": self.keeper.events,
             "cut_frames": self.keeper.cuts,
+            "cut_sources": self.keeper.cut_sources,
         }
 
     def null_result(self, frame_idx: int) -> PlayersFrame:

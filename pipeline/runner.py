@@ -41,6 +41,7 @@ class JsonFileSink(Sink):
 
     def on_start(self, video: VideoMeta, stages: list[Stage]) -> None:
         self.video = self.video or video
+        self.all_stages = stages
         self.stages = [s for s in stages if s.file_name]
         self.results: dict[str, dict[int, Any]] = {s.name: {} for s in self.stages}
 
@@ -54,6 +55,11 @@ class JsonFileSink(Sink):
         for s in self.stages:
             got = self.results[s.name]
             per_frame = [got[f] if f in got else s.null_result(f) for f in frames]
+            for r in self.all_stages:  # let stages correct results (e.g. identity relabels)
+                if type(r).rewrite is not Stage.rewrite:
+                    per_frame = [
+                        r.rewrite(s.name, f, x) for f, x in zip(frames, per_frame, strict=True)
+                    ]
             file = s.make_file(video, per_frame)
             if file is None:
                 continue
