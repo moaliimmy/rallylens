@@ -8,7 +8,7 @@ Pipeline stages (in `pipeline/`): players → ball → pose → court → shots 
 
 ## Setup (Windows, PowerShell)
 
-Requires Python 3.11.
+Requires Python 3.11–3.13 (we develop on 3.11; Kaggle notebooks run 3.13).
 
 ```powershell
 py -3.11 -m venv .venv
@@ -35,10 +35,13 @@ The pipeline is frame-by-frame (`pipeline/sources.py` → stages → `pipeline/r
 
 ## GPU benchmark (Kaggle/Colab)
 
+In a Kaggle or Colab notebook with a GPU (Kaggle runs Python 3.13, which is supported), with the match video and its court corners file added as a dataset:
+
 ```bash
-pip install -e . --no-deps
+git clone https://github.com/moaliimmy/rallylens.git && cd rallylens
+pip install -e . --no-deps   # torch, OpenCV etc. are already installed there
 pip install ultralytics lap filterpy ijson pydantic pyyaml
 python scripts/bench_gpu.py --video <video.mp4> --court <corners.yaml> --device cuda --strides 1,2,3 --batch 1,8
 ```
 
-It runs players → pose → court through the pipeline runner (no dataset or ground truth needed; YOLO weights download by name), prints ms/frame per stage, total fps and peak GPU memory for each stride/batch, and saves `bench_results.json`.
+It runs players → pose → court through the pipeline runner (no dataset_root, ground truth or `configs/paths.local.yaml` needed; YOLO weights download by name) over the whole video, or `--start/--end`. It prints ms/frame per stage, total fps and peak GPU memory for each stride/batch, and saves `bench_results.json`. Results and full-match time estimates are in [docs/benchmarks/](docs/benchmarks/README.md).

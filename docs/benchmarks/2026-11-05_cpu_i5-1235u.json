@@ -1,0 +1,119 @@
+{
+  "device": "CPU (Intel64 Family 6 Model 154 Stepping 4, GenuineIntel)",
+  "video": "E:\\fyp\\tests\\data\\sample_5s.mp4",
+  "frames": [
+    0,
+    60
+  ],
+  "imgsz": null,
+  "runs": [
+    {
+      "stride": 1,
+      "batch": 1,
+      "frames": 61,
+      "fps": 3.62,
+      "source_ms_per_frame": 9.3,
+      "ms_per_frame": {
+        "players": 182.0,
+        "pose": 85.5,
+        "court": 0.1
+      },
+      "first_frame_ms": {
+        "players": 3158.7,
+        "pose": 203.4,
+        "court": 0.2
+      },
+      "peak_gpu_mb": null
+    },
+    {
+      "stride": 1,
+      "batch": 8,
+      "frames": 61,
+      "fps": 3.39,
+      "source_ms_per_frame": 9.6,
+      "ms_per_frame": {
+        "players": 195.0,
+        "pose": 92.2,
+        "court": 0.1
+      },
+      "first_frame_ms": {
+        "players": 212.4,
+        "pose": 109.3,
+        "court": 0.1
+      },
+      "peak_gpu_mb": null
+    },
+    {
+      "stride": 2,
+      "batch": 1,
+      "frames": 31,
+      "fps": 3.69,
+      "source_ms_per_frame": 11.9,
+      "ms_per_frame": {
+        "players": 178.0,
+        "pose": 82.7,
+        "court": 0.1
+      },
+      "first_frame_ms": {
+        "players": 290.2,
+        "pose": 192.6,
+        "court": 0.1
+      },
+      "peak_gpu_mb": null
+    },
+    {
+      "stride": 2,
+      "batch": 8,
+      "frames": 31,
+      "fps": 3.29,
+      "source_ms_per_frame": 12.5,
+      "ms_per_frame": {
+        "players": 200.7,
+        "pose": 93.4,
+        "court": 0.1
+      },
+      "first_frame_ms": {
+        "players": 199.1,
+        "pose": 105.9,
+        "court": 0.1
+      },
+      "peak_gpu_mb": null
+    },
+    {
+      "stride": 3,
+      "batch": 1,
+      "frames": 21,
+      "fps": 3.73,
+      "source_ms_per_frame": 14.5,
+      "ms_per_frame": {
+        "players": 175.9,
+        "pose": 81.0,
+        "court": 0.1
+      },
+      "first_frame_ms": {
+        "players": 289.6,
+        "pose": 196.2,
+        "court": 0.1
+      },
+      "peak_gpu_mb": null
+    },
+    {
+      "stride": 3,
+      "batch": 8,
+      "frames": 21,
+      "fps": 3.32,
+      "source_ms_per_frame": 15.3,
+      "ms_per_frame": {
+        "players": 200.1,
+        "pose": 90.4,
+        "court": 0.1
+      },
+      "first_frame_ms": {
+        "players": 208.2,
+        "pose": 102.1,
+        "court": 0.1
+      },
+      "peak_gpu_mb": null
+    }
+  ]
+}

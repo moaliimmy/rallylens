@@ -11,7 +11,7 @@ Setup on Kaggle/Colab (from a clone of the repo):
 
 Usage:
     python scripts/bench_gpu.py --video match.mp4 --court corners.yaml --device cuda
-        [--start 0] [--end 600] [--strides 1,2,3] [--batch 1,8] [--imgsz 1280]
+        [--start 0] [--end LAST_FRAME] [--strides 1,2,3] [--batch 1,8] [--imgsz 1280]
 
 --imgsz overrides the player detector's input size only (pose runs on small crops with its
 own size from configs/pose.yaml). Lower it if a batch runs out of memory.
@@ -114,7 +114,9 @@ def main() -> None:
     parser.add_argument("--court", type=Path, required=True, help="Court corners yaml.")
     parser.add_argument("--device", default="cuda", help="cuda, cuda:0 or cpu.")
     parser.add_argument("--start", type=int, default=0)
-    parser.add_argument("--end", type=int, default=600, help="Last frame (inclusive).")
+    parser.add_argument(
+        "--end", type=int, default=None, help="Last frame, inclusive (default: the last one)."
+    )
     parser.add_argument("--strides", type=int_list, default=[1, 2, 3])
     parser.add_argument("--batch", type=int_list, default=[1], help="e.g. 1,8")
     parser.add_argument(
@@ -123,6 +125,11 @@ def main() -> None:
     parser.add_argument("--out", type=Path, default=Path("bench_results.json"))
     args = parser.parse_args()
 
+    from pipeline.video import read_video_meta
+
+    video = read_video_meta(args.video, args.start, args.end)
+    args.end = video.start_frame + video.n_frames - 1  # resolve the default: last frame
+    print(f"Frames {args.start}..{args.end} of {args.video}", flush=True)
     device = device_name(args.device)
     rows = []
     for stride, batch in product(args.strides, args.batch):
