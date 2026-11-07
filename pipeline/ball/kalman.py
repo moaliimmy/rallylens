@@ -10,14 +10,20 @@ Per frame the detector gives candidates [(x, y, conf), ...] (or None: frame not 
 - a ball that changes direction sharply (a hit) is first rejected by the gate; if the next
   rejected candidate is consistent with it (speed <= reinit_speed_px_s), the old track ends
   and a new one starts from those two;
-- with no measurement the track coasts on its prediction ("filled", interpolated) for at
-  most max_gap_s, then ends. A scene cut ends it too. A track's coasted frames are only
-  output once it has min_hits measurements, so a lone false detection never gets a tail.
+- with no measurement the track coasts on its prediction for at most max_gap_s, then
+  ends. A scene cut ends it too.
 
-Online, update() returns the filtered point for the frame. Offline, smooth() runs the
-Rauch-Tung-Striebel smoother over each track (positions use detections on both sides),
-and drops coasted frames after a track's last measurement (gaps that never closed: the
-ball left the picture).
+Positions are never extrapolated. Online, update() returns the filtered point of a frame
+with a measurement, and nothing for a coasting frame. Offline, smooth() runs the
+Rauch-Tung-Striebel smoother over each track and fills ("interpolated") only the frames of
+a gap that is closed by detections on both sides, when:
+- each of the two bounding detections has at least fill_support consecutive detections on
+  its outer side (itself included): sparse, isolated detections (often a ball held before a
+  serve, or a spare ball, while the ball is not in play) are not joined up;
+- the filled point is more than fill_edge_px inside the picture (a ball at the edge is
+  leaving it).
+Tuned on FinalF val: false alarms on no-ball frames 0.130 -> 0.053 (raw YOLO 0.047), recall
+0.996 -> 0.991 (raw 0.965).
 """
 
 from dataclasses import dataclass, field
@@ -37,6 +43,8 @@ class KalmanConfig:
     max_gap_s: float = 0.3
     reinit_speed_px_s: float = 4000.0
     min_hits: int = 2
+    fill_support: int = 2  # consecutive detections each side of a filled gap
+    fill_edge_px: float = 15.0
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> "KalmanConfig":
@@ -95,8 +103,12 @@ H = np.array([[1.0, 0, 0, 0], [0, 1.0, 0, 0]])
 
 
 class BallTracker:
-    def __init__(self, cfg: KalmanConfig | None = None) -> None:
+    def __init__(
+        self, cfg: KalmanConfig | None = None, image_size: tuple[int, int] | None = None
+    ) -> None:
+        """image_size: (width, height), for dropping fills at the picture's edge."""
         self.cfg = cfg or KalmanConfig()
+        self.image_size = image_size
         self.R = np.eye(2) * self.cfg.meas_px**2
         self.tracks: list[_Track] = []
         self.current: _Track | None = None
@@ -207,11 +219,7 @@ class BallTracker:
             return TrackPoint(
                 frame, t, float(s.x[0]), float(s.x[1]), True, False, s.conf, True, tr.id
             )
-        if tr.hits >= self.cfg.min_hits:
-            return TrackPoint(
-                frame, t, float(s.x[0]), float(s.x[1]), False, True, None, True, tr.id
-            )
-        return TrackPoint(frame, t, track=tr.id)
+        return TrackPoint(frame, t, track=tr.id)  # coasting: no extrapolated position
 
     # --- offline -----------------------------------------------------------------------
 
@@ -230,15 +238,48 @@ class BallTracker:
                 nxt = steps[i + 1]
                 C = steps[i].P @ nxt.F.T @ np.linalg.inv(nxt.P_pred)
                 xs[i] = steps[i].x + C @ (xs[i + 1] - nxt.x_pred)
-            for s, x in zip(steps, xs, strict=True):
+            keep = self._fill_ok(steps, xs)
+            for s, x, ok in zip(steps, xs, keep, strict=True):
                 detected = s.conf is not None
-                if not detected and tr.hits < self.cfg.min_hits:
+                if not detected and not ok:
                     continue
                 out[s.frame] = TrackPoint(
                     s.frame, s.t, float(x[0]), float(x[1]), detected, not detected, s.conf, True,
                     tr.id,
                 )  # fmt: skip
         return out
+
+    def _fill_ok(self, steps: list[_Step], xs: list[np.ndarray]) -> list[bool]:
+        """For each step: True if it is a coasted step that may be output as a fill."""
+        cfg = self.cfg
+        measured = [s.conf is not None for s in steps]
+        ok = [False] * len(steps)
+        i = 0
+        while i < len(steps):
+            if measured[i]:
+                i += 1
+                continue
+            j = i
+            while j < len(steps) and not measured[j]:
+                j += 1  # gap = steps i..j-1, bounded by i-1 and j (measured, or the end)
+            if i > 0 and j < len(steps):
+                before = after = 0
+                while i - 1 - before >= 0 and measured[i - 1 - before]:
+                    before += 1
+                while j + after < len(steps) and measured[j + after]:
+                    after += 1
+                if min(before, after) >= cfg.fill_support:
+                    for k in range(i, j):
+                        ok[k] = self._inside(xs[k])
+            i = j
+        return ok
+
+    def _inside(self, x: np.ndarray) -> bool:
+        if self.image_size is None:
+            return True
+        w, h = self.image_size
+        m = self.cfg.fill_edge_px
+        return m <= x[0] <= w - m and m <= x[1] <= h - m
 
 
 def track(
@@ -247,9 +288,10 @@ def track(
     candidates: list[list[Candidate] | None],
     cuts: set[int] | None = None,
     cfg: KalmanConfig | None = None,
+    image_size: tuple[int, int] | None = None,
 ) -> list[TrackPoint]:
     """Filter + smooth a whole sequence; one point per input frame."""
-    tracker = BallTracker(cfg)
+    tracker = BallTracker(cfg, image_size)
     online = [
         tracker.update(f, t, c, f in (cuts or set()))
         for f, t, c in zip(frames, times, candidates, strict=True)

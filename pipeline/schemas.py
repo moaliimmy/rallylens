@@ -8,7 +8,7 @@ from typing import Annotated, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
-SCHEMA_VERSION = "1.2"
+SCHEMA_VERSION = "1.3"
 
 # Keypoint order in pose.json (COCO-17).
 COCO_KEYPOINTS: tuple[str, ...] = (
@@ -39,7 +39,7 @@ Pixel = tuple[float, float]  # x, y in image pixels
 Keypoint = tuple[float, float, Conf]  # x, y in image pixels, confidence
 Side = Literal["near", "far"]  # half of the court, measured per frame
 ShotType = Literal["forehand", "backhand", "smash", "serve", "dropshot", "other"]
-BallEventType = Literal["hit", "bounce"]
+BallEventType = Literal["hit", "bounce", "wall"]
 EndReason = Literal["winner", "error", "net", "out", "double_bounce", "fault", "other"]
 
 

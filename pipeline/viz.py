@@ -1,7 +1,7 @@
 """Draw contract files (players, pose, ball, shots) onto the video, for checking them by eye.
 
 The ball is drawn with its trail over the last TRAIL_S seconds (detected points filled,
-Kalman-filled points hollow) and its events (HIT / BOUNCE) are marked for EVENT_S seconds."""
+Kalman-filled points hollow) and its events (HIT / BOUNCE / WALL) are marked for EVENT_S seconds."""
 
 from pathlib import Path
 
@@ -30,6 +30,8 @@ COLOURS = {1: (60, 180, 255), 2: (0, 120, 255), 3: (80, 230, 80), 4: (255, 60, 1
 BALL = (0, 255, 255)
 HIT = (0, 0, 255)
 BOUNCE = (255, 255, 0)
+WALL = (255, 0, 255)
+EVENT_COLOURS = {"hit": HIT, "bounce": BOUNCE, "wall": WALL}
 FONT = cv2.FONT_HERSHEY_SIMPLEX
 TRAIL_S = 0.5
 EVENT_S = 0.5
@@ -50,7 +52,7 @@ def draw_ball(img, ball, trail=(), events=()) -> None:
             img, (round(ball.x), round(ball.y)), 10, BALL, 2 if ball.visible else 1, cv2.LINE_AA
         )
     for e in events:
-        colour = HIT if e.type == "hit" else BOUNCE
+        colour = EVENT_COLOURS[e.type]
         p = (round(e.x), round(e.y))
         cv2.drawMarker(img, p, colour, cv2.MARKER_TILTED_CROSS, 28, 3, cv2.LINE_AA)
         label = f"{e.type.upper()} {e.conf:.2f}"

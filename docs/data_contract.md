@@ -19,7 +19,7 @@ Every pipeline stage writes one JSON file into the output directory. The next st
 
 | Field | Type | Meaning |
 |---|---|---|
-| `schema_version` | string | Contract version, currently `"1.2"` (1.2 added ball.json `events`). |
+| `schema_version` | string | Contract version, currently `"1.3"` (1.2 added ball.json `events`, 1.3 the `wall` event type). |
 | `video.path` | string | Path of the input video. |
 | `video.fps` | float | Frames per second. |
 | `video.width` | int | Frame width in pixels. |
@@ -62,12 +62,16 @@ The four valid states:
 | Not found | false | false | null | null |
 | Not labelled | null | false | null | null |
 
-`events`: a list sorted by `frame` (empty for ground truth, which has no events). Found from the trajectory by `pipeline/ball/events.py`: a hit is a sharp change of direction or speed next to a player's wrist (pose); a bounce is the ball turning from moving down to moving up in the image, away from wrists, at a court position inside the court.
+`events`: a list sorted by `frame` (empty for ground truth, which has no events). Found from the trajectory by `pipeline/ball/events.py` at every sharp change of direction or speed:
+
+- `hit`: a player's wrist (pose) is close to the ball (within 1.2 × half the player's box height) and the ball turns or speeds up. Hits follow the rules of padel: they alternate between the near and far side (the ball crosses the net) and are at least 0.5 s apart; the alternation restarts after a scene cut or 2 s without the ball. The frame is the one with the ball closest to the hitter's wrist (contact).
+- `bounce`: no hit, the ball's vertical image velocity turns upward (down → up, or a kink) at an impact, and its point projected through the homography is inside the court.
+- `wall`: no hit or bounce, a clear impact with the projected point at or behind a wall (x = 0 / 10 m, y = 0 / 20 m): a rebound off the glass. Low confidence: from one camera, a back-glass rebound and the top of a lob look alike.
 
 | Field | Type | Meaning |
 |---|---|---|
 | `frame` | int | Frame of the event (inside the file's frame range). |
-| `type` | `"hit"` \| `"bounce"` | Racket contact, or the ball bouncing on the ground. |
+| `type` | `"hit"` \| `"bounce"` \| `"wall"` | Racket contact, the ball bouncing on the floor, or off the glass. |
 | `conf` | float | Confidence of the event. |
 | `x`, `y` | float | Ball position at the event, in pixels. |
 
