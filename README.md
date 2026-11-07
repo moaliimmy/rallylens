@@ -44,7 +44,7 @@ pytest -q                                           # tests
 python -m pipeline.run --video <path> --out <dir>   # run pipeline
 ```
 
-`pipeline.run` currently runs players → pose → court and writes `overlay.mp4`, a top-down `court.mp4` and `heatmap_P<id>.png` per player. Useful options: `--start/--end` (frame range), `--stride N` (every Nth frame), `--stages players,pose,court,render`, `--ball gt|yolo|tracknet` for the ball stage (detector + Kalman filter + hit/bounce events in ball.json; `--use-gt-ball` = `--ball gt`; YOLO weights `models/yolo11n_ball_best.pt`, TrackNet via `--ball-checkpoint`), and `--use-gt-shots` for ground-truth shots while that stage is a stub. `python scripts/eval_ball.py --run <out> --match FinalF_1` scores a `--ball yolo` run against ground truth (ball F1 with/without the Kalman filter, hits within ±3 frames, bounce/wall counts); `python scripts/diag_ball.py --run <out> --match FinalF_1 --csv out.csv` lists every event candidate with its features. It needs court corners for the video first: `python scripts/pick_corners.py --video <path>`. Videos (`overlay.mp4`, `court.mp4`) are written as H.264 (browser-playable) through the `ffmpeg` binary, which must be on PATH (Kaggle/Colab have it; the Docker image must install it); without it they fall back to mp4v, which browsers don't play.
+`pipeline.run` currently runs players → pose → court and writes `overlay.mp4`, a top-down `court.mp4` and `heatmap_P<id>.png` per player. Useful options: `--start/--end` (frame range), `--stride N` (every Nth frame), `--stages players,pose,court,render`, `--ball gt|yolo|tracknet` for the ball stage (detector + Kalman filter + hit/bounce events in ball.json; `--use-gt-ball` = `--ball gt`; YOLO weights `models/yolo11n_ball_best.pt`, TrackNet via `--ball-checkpoint`), `--shots model` to classify shots with a trained model (needs `--ball` and pose; model from `configs/shots.yaml` `stage.model` or `--shots-model`), and `--use-gt-shots` for ground-truth shots. `python scripts/eval_ball.py --run <out> --match FinalF_1` scores a `--ball yolo` run against ground truth (ball F1 with/without the Kalman filter, hits within ±3 frames, bounce/wall counts); `python scripts/diag_ball.py --run <out> --match FinalF_1 --csv out.csv` lists every event candidate with its features. It needs court corners for the video first: `python scripts/pick_corners.py --video <path>`. Videos (`overlay.mp4`, `court.mp4`) are written as H.264 (browser-playable) through the `ffmpeg` binary, which must be on PATH (Kaggle/Colab have it; the Docker image must install it); without it they fall back to mp4v, which browsers don't play.
 
 The pipeline is frame-by-frame (`pipeline/sources.py` → stages → `pipeline/runner.py` → sinks), so it also runs live: `python -m pipeline.run --live <rtsp/http URL | webcam index | video file> --corners <corners.yaml> [--max-seconds 20]` runs players + court on the stream and prints the processing fps and dropped frames once per second. A video file passed to `--live` is played at its own fps, like a stream.
 
@@ -79,3 +79,15 @@ python -m pipeline.ball.evaluate --checkpoint /kaggle/working/tracknet/best.pt -
 ```
 
 Baseline: `python scripts/make_yolo_ball_dataset.py --out /kaggle/working/yolo_ball`, then `yolo detect train data=/kaggle/working/yolo_ball/dataset.yaml model=yolo11n.pt imgsz=1280`. Score it on exactly TrackNet's val frames and metrics (centres scaled to 512x288): `python -m pipeline.ball.yolo_eval --weights <run>/weights/best.pt --frames-dir /kaggle/working/ball_frames --device 0`.
+
+## Shot classifier
+
+`pipeline/shots/` turns ball-hit candidates into `shots.json`. The ball-event detector runs in high-recall mode to propose candidates. Each one gets features: the hitter's 17 keypoints normalised to the body, with far players mirrored, plus the ball relative to the hitter and court/timing features, over -0.5 s..+0.3 s resampled by time. A classifier then labels it forehand / backhand / smash / serve / other / none. A slow ball landing within 3 m of the net turns a shot into a dropshot (a rule, `configs/shots.yaml` `dropshot`).
+
+Training data comes from pipeline runs (`python -m pipeline.run --ball yolo --stages players,pose,court --start 0 --end 17021`, one per match). Labels come from PadelTracker100 shots within ±3 frames. Splits are the time blocks of `configs/splits.yaml`, and the test block is refused.
+
+```
+python -m pipeline.shots.train --runs data/run/finalf_0_17021,data/run/finalm_0_17021 --models rf,xgb,gru
+```
+
+This writes `models/shots/<run>/model_<kind>.joblib`, `confusion_<kind>.png` and `metrics.json` (val macro-F1, per-class P/R/F1, end-to-end hit P/R, candidate recall ceiling, dropshot rule). Runs are logged to W&B when `WANDB_API_KEY` is set.
