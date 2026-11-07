@@ -13,6 +13,7 @@ import numpy as np
 
 from pipeline.court.homography import COURT_LENGTH_M, COURT_WIDTH_M, NET_Y_M
 from pipeline.schemas import CourtFile
+from pipeline.video_out import VideoWriter
 from pipeline.viz import BALL, COLOURS
 
 PX_PER_M = 30
@@ -71,7 +72,7 @@ def write_court_video(court: CourtFile, out: str | Path, trail_seconds: float = 
     out = Path(out)
     out.parent.mkdir(parents=True, exist_ok=True)
     h, w = base.shape[:2]
-    writer = cv2.VideoWriter(str(out), cv2.VideoWriter_fourcc(*"mp4v"), fps, (w, h))
+    writer = VideoWriter(out, fps, (w, h))  # H.264, browser-playable
     trails: dict[int, list[tuple[int, int]]] = defaultdict(list)
     for f in frames:
         img = base.copy()

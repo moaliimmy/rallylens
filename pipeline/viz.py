@@ -8,6 +8,7 @@ from pathlib import Path
 import cv2
 
 from pipeline.schemas import COCO_KEYPOINTS, BallFile, PlayersFile, PoseFile, ShotsFile
+from pipeline.video_out import VideoWriter
 
 # COCO-17 skeleton as index pairs.
 _K = {name: i for i, name in enumerate(COCO_KEYPOINTS)}
@@ -125,8 +126,7 @@ def write_overlay(
     cap.set(cv2.CAP_PROP_POS_FRAMES, header.start_frame)
     out = Path(out)
     out.parent.mkdir(parents=True, exist_ok=True)
-    fourcc = cv2.VideoWriter_fourcc(*"mp4v")
-    writer = cv2.VideoWriter(str(out), fourcc, header.fps / step, (header.width, header.height))
+    writer = VideoWriter(out, header.fps / step, (header.width, header.height))  # H.264
     todo = set(wanted)
     written = 0
     for frame in frames:

@@ -1,0 +1,8 @@
+video: 2022_BCN_FinalM_1.mp4
+frame: 14034
+order: [far-left, far-right, near-right, near-left]
+image_corners:
+- [596.9, 318.8]
+- [1328.1, 312.5]
+- [1714.1, 945.3]
+- [210.9, 948.4]
