@@ -8,9 +8,11 @@ Offline (--video): players -> pose -> ball -> court, written as our contract fil
 rendering (overlay.mp4 on the video with the ball trail and events, court.mp4 top-down,
 heatmap_P<id>.png per player). The ball stage runs with --ball gt|yolo|tracknet (gt
 replays PadelTracker100 ground truth; --use-gt-ball is the same as --ball gt); its raw
-detections also go to ball_detections.json. Shots are a stub: --use-gt-shots uses ground
-truth (the match is taken from the video name, e.g. 2022_BCN_FinalF_1_sample.mp4 ->
-FinalF_1, or --match). Rallies and tactics are not implemented yet. With --stride N only
+detections also go to ball_detections.json. Shots: --shots model classifies hit
+candidates with a trained model (pipeline/shots/, configs/shots.yaml stage.model or
+--shots-model; needs --ball and the pose stage); --use-gt-shots uses ground truth (the
+match is taken from the video name, e.g. 2022_BCN_FinalF_1_sample.mp4 -> FinalF_1, or
+--match). Rallies and tactics are not implemented yet. With --stride N only
 every Nth frame is processed; the other frames are null in the output files and are left
 out of the videos (which then play at fps / N).
 
@@ -19,7 +21,7 @@ file played as a stream; prints fps once per second. Needs --corners.
 
 Usage: python -m pipeline.run --video VIDEO --out DIR [--start 0] [--end 406] [--stride 1]
        [--stages players,pose,court,render] [--ball gt|yolo|tracknet] [--ball-checkpoint PT]
-       [--no-kalman] [--use-gt-shots]
+       [--no-kalman] [--use-gt-shots | --shots model [--shots-model JOBLIB]]
        python -m pipeline.run --live URL --corners FILE [--max-seconds 20]
 """
 
@@ -86,6 +88,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--no-kalman", action="store_true", help="Raw ball detections only.")
     parser.add_argument("--use-gt-ball", action="store_true", help="Same as --ball gt.")
     parser.add_argument("--use-gt-shots", action="store_true", help="Use PadelTracker100 GT shots.")
+    parser.add_argument(
+        "--shots", choices=("model",), default=None, help="Classify shots with a trained model."
+    )
+    parser.add_argument("--shots-model", type=Path, default=None, help="ShotModel .joblib.")
     parser.add_argument("--match", default=None, help="GT match name (default: from video name).")
     parser.add_argument("--dataset-root", type=Path, default=None, help="Default: configs.")
     parser.add_argument(
@@ -102,6 +108,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
             parser.error("--use-gt-ball conflicts with --ball " + args.ball)
         args.ball = "gt"
     args.use_gt_ball = args.ball == "gt"
+    if args.shots and args.use_gt_shots:
+        parser.error("--shots model conflicts with --use-gt-shots")
+    if args.shots and (args.ball is None or "pose" not in args.stages):
+        parser.error("--shots model needs --ball and the pose stage")
     if args.ball == "tracknet" and args.ball_checkpoint is None:
         parser.error("--ball tracknet needs --ball-checkpoint")
     return args
@@ -119,6 +129,7 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
     from pipeline.players.stage import PlayersStage
     from pipeline.pose.stage import PoseStage
     from pipeline.runner import JsonFileSink, Runner
+    from pipeline.shots.stage import ShotsStage
     from pipeline.sources import VideoFileSource
     from pipeline.viz import write_overlay
 
@@ -161,7 +172,12 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
     if "court" in args.stages:
         stages.append(CourtStage())
     stages.append(IdentityStage())
+    shots_stage = None
+    if args.shots:  # last: it reads every stage's final (smoothed, relabelled) results
+        shots_stage = ShotsStage()
+        stages.append(shots_stage)
     configs = {
+        "shots": {"model_path": args.shots_model, "corners": corners},
         "players": {"corners": args.corners},
         "court": {"corners": corners, "ball": gt_ball},
         "identity": {"corners": corners},
@@ -196,6 +212,9 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
         result["stages"]["ball"].update(
             {"hits": kinds.count("hit"), "bounces": kinds.count("bounce")}
         )
+    if shots_stage is not None:
+        result["stages"]["shots"].update(shots_stage.stats)
+        shots = sink.files.get("shots.json")
     report["runner"] = {k: v for k, v in result.items() if k != "stages"}
     report.update(result["stages"])
 
