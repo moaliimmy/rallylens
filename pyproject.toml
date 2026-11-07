@@ -28,7 +28,11 @@ dependencies = [
 [project.optional-dependencies]
 dev = [
     "pytest",
-    "ruff",
+    "ruff==0.17.3",  # same as CI, so the formatter agrees
+]
+train = [  # pinned for reproducible shot-classifier numbers (configs/shots.yaml train.pins)
+    "scikit-learn==1.9.1",
+    "xgboost==3.2.0",
 ]
 
 [tool.setuptools.packages.find]
@@ -44,3 +48,7 @@ select = ["E", "F", "W", "I", "B", "UP"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+markers = [
+    "weights: needs model weights in weights_dir (YOLO); deselected in CI",
+    "data: needs the PadelTracker100 dataset or full pipeline runs; deselected in CI",
+]

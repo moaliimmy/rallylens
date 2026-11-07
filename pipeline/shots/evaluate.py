@@ -41,10 +41,13 @@ def classification(y: np.ndarray, pred: np.ndarray) -> dict[str, Any]:
 
 
 def end_to_end(data: dict[str, np.ndarray], pred: np.ndarray, split: str, tol: int) -> dict:
-    """Hit P/R/F1 and type accuracy on one split (data from pipeline.shots.dataset)."""
+    """Hit P/R/F1, type accuracy on the matched hits, and per shot type P/R/F1 (a
+    predicted shot of type c is right if it matches a GT shot of type c) on one split
+    (data from pipeline.shots.dataset)."""
     none = CLASSES.index("none")
     tp = n_pred = n_true = correct = 0
     by_type: dict[str, list[int]] = {c: [0, 0] for c in CLASSES[:-1]}
+    typed = {c: [0, 0, 0] for c in CLASSES[:-1]}  # right, predicted, GT
     gmask = data["gt_split"] == split
     for match in np.unique(data["match"]):
         g_idx = np.flatnonzero(gmask & (data["gt_match"] == match))
@@ -60,6 +63,9 @@ def end_to_end(data: dict[str, np.ndarray], pred: np.ndarray, split: str, tol: i
         matched = match_to_gt(frames, shots, tol)
         n_pred += len(frames)
         n_true += len(shots)
+        for c in typed:
+            typed[c][1] += int((types == CLASSES.index(c)).sum())
+            typed[c][2] += sum(s.shot_type == c for s in shots)
         for k, j in enumerate(matched):
             if j is None:
                 continue
@@ -68,6 +74,7 @@ def end_to_end(data: dict[str, np.ndarray], pred: np.ndarray, split: str, tol: i
             correct += ok
             by_type[shots[j].shot_type][0] += ok
             by_type[shots[j].shot_type][1] += 1
+            typed[shots[j].shot_type][0] += ok
     p = tp / n_pred if n_pred else 0.0
     r = tp / n_true if n_true else 0.0
     return {
@@ -79,7 +86,15 @@ def end_to_end(data: dict[str, np.ndarray], pred: np.ndarray, split: str, tol: i
         "hits_matched": tp,
         "type_accuracy": correct / tp if tp else 0.0,
         "type_accuracy_per_class": {k: f"{a}/{b}" for k, (a, b) in by_type.items()},
+        "per_type": {c: _prf(*v) for c, v in typed.items()},
     }
+
+
+def _prf(right: int, n_pred: int, n_true: int) -> dict[str, Any]:
+    p = right / n_pred if n_pred else 0.0
+    r = right / n_true if n_true else 0.0
+    f = 2 * p * r / (p + r) if p + r else 0.0
+    return {"precision": p, "recall": r, "f1": f, "right": right, "pred": n_pred, "true": n_true}
 
 
 def confusion_png(confusion: list[list[int]], path: str | Path, title: str) -> Path:
@@ -114,20 +129,38 @@ def confusion_png(confusion: list[list[int]], path: str | Path, title: str) -> P
     return path
 
 
-def format_table(name: str, cls: dict[str, Any], e2e: dict[str, Any]) -> str:
-    lines = [
-        f"{name}: macro-F1 {cls['macro_f1']:.3f} (6 classes), {cls['macro_f1_shots']:.3f} "
-        f"(5 shot classes), accuracy {cls['accuracy']:.3f}",
-        f"  {'class':10s} {'P':>6s} {'R':>6s} {'F1':>6s} {'n':>5s}",
-    ]
-    for c, m in cls["per_class"].items():
-        lines.append(
-            f"  {c:10s} {m['precision']:6.3f} {m['recall']:6.3f} {m['f1']:6.3f} {m['support']:5d}"
+def format_table(name: str, res: dict[int, dict[str, Any]]) -> str:
+    """Side-by-side tables, one column group per tolerance. res[tol] holds the
+    classification ("cls") and end-to-end ("e2e") results at that tolerance."""
+    tols = sorted(res)
+    head = " | ".join(f"{'+-' + str(t) + ' P':>8s} {'R':>6s} {'F1':>6s} {'n':>4s}" for t in tols)
+    lines = [f"{name}", "  per candidate (argmax vs label)", f"  {'class':10s} {head}"]
+    for c in CLASSES:
+        row = " | ".join(
+            "{precision:8.3f} {recall:6.3f} {f1:6.3f} {support:4d}".format(
+                **res[t]["cls"]["per_class"][c]
+            )
+            for t in tols
         )
-    lines.append(
-        f"  end-to-end hits: P {e2e['hit_precision']:.3f} R {e2e['hit_recall']:.3f} "
-        f"F1 {e2e['hit_f1']:.3f} ({e2e['hits_matched']}/{e2e['hits_true']} GT, "
-        f"{e2e['hits_pred']} predicted); type accuracy on matched {e2e['type_accuracy']:.3f} "
-        f"{e2e['type_accuracy_per_class']}"
+        lines.append(f"  {c:10s} {row}")
+    lines.append("  " + "macro-F1   " + " | ".join(
+        f"{res[t]['cls']['macro_f1']:>29.3f}" for t in tols))  # fmt: skip
+    lines += ["  end to end (decided shots vs GT shots)", f"  {'':10s} {head}"]
+    hit = " | ".join(
+        "{hit_precision:8.3f} {hit_recall:6.3f} {hit_f1:6.3f} {hits_true:4d}".format(
+            **res[t]["e2e"]
+        )
+        for t in tols
     )
+    lines.append(f"  {'hits':10s} {hit}")
+    for c in CLASSES[:-1]:
+        row = " | ".join(
+            "{precision:8.3f} {recall:6.3f} {f1:6.3f} {true:4d}".format(
+                **res[t]["e2e"]["per_type"][c]
+            )
+            for t in tols
+        )
+        lines.append(f"  {c:10s} {row}")
+    lines.append("  type acc   " + " | ".join(
+        f"{res[t]['e2e']['type_accuracy']:>29.3f}" for t in tols))  # fmt: skip
     return "\n".join(lines)

@@ -8,6 +8,7 @@ in the gaps are dropped, and the test block is refused - its shot rows are never
 (GT shots are read only inside the requested blocks).
 """
 
+import hashlib
 import logging
 from pathlib import Path
 from typing import Any
@@ -21,6 +22,7 @@ from pipeline.shots.candidates import CLASSES, event_config, labels_for, propose
 from pipeline.shots.context import load_run_dir, match_name
 from pipeline.shots.dropshot import DropshotConfig, check, floor_bounces, hitter_position
 from pipeline.shots.features import FeatureConfig, extract_all
+from pipeline.shots.serve import rally_context
 
 log = logging.getLogger(__name__)
 FORBIDDEN_SPLITS = ("test",)
@@ -45,15 +47,19 @@ def build(
 ) -> dict[str, np.ndarray]:
     """Arrays over all candidates of all runs in the requested splits:
     seq (n, T, C), static (n, S), y (n,) class index, split, match, frame, t, player_id,
-    side, matched (GT shot index or -1), plus the GT shots of those splits (gt_*) for the
-    end-to-end evaluation and the dropshot rule."""
+    side, matched (GT shot index or -1), rally (index within the match), hitter_y (court
+    metres), y_tol<k> / matched_tol<k> for every k in report_tols, plus the GT shots of
+    those splits (gt_*) for the end-to-end evaluation and the dropshot rule. Deterministic:
+    the same runs and config give the same arrays (see fingerprint())."""
     fcfg = FeatureConfig.from_dict(cfg["features"])
     ecfg = event_config(cfg)
     tol = cfg["match_tol_frames"]
+    tols = sorted({tol, *cfg.get("report_tols", [])})
     out: dict[str, list] = {k: [] for k in (
         "seq", "static", "y", "split", "match", "frame", "t", "player_id", "side", "matched",
         "s_out", "court_y", "gt_match", "gt_split", "gt_first", "gt_last", "gt_hit",
-        "gt_type", "gt_label", "drop_rule", "drop_speed", "drop_net",
+        "gt_type", "gt_label", "drop_rule", "drop_speed", "drop_net", "rally", "hitter_y",
+        *[f"{k}_tol{t}" for t in tols for k in ("y", "matched")],
     )}  # fmt: skip
     dcfg = DropshotConfig.from_dict(cfg["dropshot"])
     bcfg = EventConfig.from_dict(load_stage_cfg()["events_cfg"])
@@ -65,6 +71,8 @@ def build(
         blocks = split_blocks(match, splits, cfg.get("split_scheme", "time_block"))
         cands = propose(arrays, ecfg)
         bounces = floor_bounces(arrays, bcfg)
+        rally_all, hitter_y_all = rally_context(arrays, cands, bcfg.rally_gap_s)
+        pos = {c["frame"]: i for i, c in enumerate(cands)}
         first = int(arrays.frames[0])
         last = int(arrays.frames[-1])
         for split, (s, e) in blocks.items():
@@ -73,9 +81,15 @@ def build(
                 continue
             gt = read_gt_shots(match, s, e, labels_dir)
             cs = [c for c in cands if s <= c["frame"] <= e]
+            n0 = len(out["gt_match"])  # matched indices are global into the gt_* arrays
+            for k in tols:
+                labels, matched = labels_for([c["frame"] for c in cs], gt, k)
+                out[f"y_tol{k}"] += [CLASSES.index(lab) for lab in labels]
+                out[f"matched_tol{k}"] += [n0 + j if j is not None else -1 for j in matched]
             labels, matched = labels_for([c["frame"] for c in cs], gt, tol)
             seq, static = extract_all(arrays, cs, fcfg)
-            n0 = len(out["gt_match"])  # matched indices are global into the gt_* arrays
+            out["rally"] += [int(rally_all[pos[c["frame"]]]) for c in cs]
+            out["hitter_y"] += [float(hitter_y_all[pos[c["frame"]]]) for c in cs]
             out["seq"].append(seq)
             out["static"].append(static)
             out["y"] += [CLASSES.index(lab) for lab in labels]
@@ -107,6 +121,17 @@ def build(
     data["seq"] = np.concatenate(out["seq"]) if out["seq"] else np.zeros((0, fcfg.steps, 0))
     data["static"] = np.concatenate(out["static"]) if out["static"] else np.zeros((0, 0))
     return data
+
+
+def fingerprint(data: dict[str, np.ndarray]) -> str:
+    """SHA-256 of the arrays (sorted by key): equal on two machines = the same dataset."""
+    h = hashlib.sha256()
+    for k in sorted(data):
+        a = np.ascontiguousarray(data[k])
+        h.update(k.encode())
+        h.update(str(a.dtype).encode() + str(a.shape).encode())
+        h.update(a.tobytes() if a.dtype.kind != "U" else "|".join(a.ravel()).encode())
+    return h.hexdigest()
 
 
 def save(data: dict[str, np.ndarray], path: str | Path) -> None:

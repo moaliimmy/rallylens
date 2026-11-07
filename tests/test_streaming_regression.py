@@ -23,10 +23,13 @@ GOLDEN = DATA / "golden"
 CORNERS = config.CONFIG_DIR / "court" / "2022_BCN_FinalF_1_sample.yaml"
 WEIGHTS = config.path("weights_dir")
 
-pytestmark = pytest.mark.skipif(
-    not (WEIGHTS / "yolo11n.pt").exists() or not (WEIGHTS / "yolo11n-pose.pt").exists(),
-    reason="YOLO weights not downloaded",
-)
+pytestmark = [
+    pytest.mark.weights,  # CI: pytest -m "not weights and not data"
+    pytest.mark.skipif(
+        not (WEIGHTS / "yolo11n.pt").exists() or not (WEIGHTS / "yolo11n-pose.pt").exists(),
+        reason="YOLO weights not downloaded",
+    ),
+]
 
 BASE = ["--video", str(DATA / "sample_5s.mp4"), "--start", "0", "--end", "59"]
 BASE += ["--corners", str(CORNERS)]
