@@ -1,4 +1,4 @@
-"""Ball stage: Kalman tracker, events, detectors, BallStage and the v1.2 contract.
+"""Ball stage: Kalman tracker, events, detectors, BallStage and the v1.3 contract.
 Synthetic trajectories and the sample clip; CPU-only, no ball weights needed."""
 
 import math
@@ -9,8 +9,8 @@ import pytest
 import torch
 
 from pipeline.ball.detectors import GTDetector, TrackNetDetector, YoloDetector
-from pipeline.ball.events import EventConfig, detect_events, match_events
-from pipeline.ball.kalman import KalmanConfig, raw_points, track
+from pipeline.ball.events import EventConfig, detect_events, match_events, select_hits
+from pipeline.ball.kalman import BallTracker, KalmanConfig, raw_points, track
 from pipeline.ball.stage import BallStage
 from pipeline.ball.tracknet import TrackNet
 from pipeline.data.padeltracker import convert
@@ -118,12 +118,41 @@ def test_unlabelled_frames_and_raw_points() -> None:
     assert not raw[0].labelled and raw[1].x is None and (raw[2].x, raw[2].conf) == (5, 0.8)
 
 
+def test_online_never_extrapolates() -> None:
+    frames, times, pos = line(20)
+    tracker = BallTracker()
+    out = [
+        tracker.update(f, t, c if f < 10 else [])
+        for f, t, c in zip(frames, times, cands_of(pos), strict=True)
+    ]
+    assert all(o.detected for o in out[:10]) and all(o.x is None for o in out[10:])
+    assert not any(p.filled for p in tracker.smooth().values())  # no detection after: no fill
+
+
+def test_fill_needs_support_on_both_sides_and_stays_inside_the_picture() -> None:
+    frames, times, pos = line(30)
+    cands = cands_of(pos)
+    for f in (10, 11, 12, 14, 15, 16):  # a lone detection at 13 between two gaps
+        cands[f] = []
+    out = track(frames, times, cands)
+    assert out[13].detected and not any(out[f].filled for f in (10, 11, 12, 14, 15, 16))
+    for f in (14, 15, 16):
+        cands[f] = cands_of(pos)[f]  # now 13-29 are detected: 10-12 is supported
+    assert [o.frame for o in track(frames, times, cands) if o.filled] == [10, 11, 12]
+    # the same gap at the picture's edge (y = 5 px) is not filled
+    edge = [
+        [(x, 5.0, c)] if cc else [] for cc, ((x, _, c),) in zip(cands, cands_of(pos), strict=True)
+    ]
+    out = track(frames, times, edge, image_size=(1920, 1080))
+    assert not any(o.filled for o in out)
+
+
 # --- events ----------------------------------------------------------------------------
 
 
-def v_path(n_each=10, apex=(500.0, 400.0)):
+def v_path(n_each=10, apex=(500.0, 400.0), v_out=(-700.0, -500.0)):
     _, _, a = line(n_each, start=(apex[0] - 900 * (n_each - 1) / FPS, apex[1]), v=(900, 0))
-    _, _, b = line(n_each, start=apex, v=(-700, -500))
+    _, _, b = line(n_each, start=apex, v=v_out)
     pos = a + b[1:]
     return [(f, f / FPS, x, y) for f, (x, y) in enumerate(pos)], n_each - 1
 
@@ -131,7 +160,7 @@ def v_path(n_each=10, apex=(500.0, 400.0)):
 def test_hit_at_wrist_and_no_event_on_a_straight_line() -> None:
     points, apex_i = v_path()
     times = {p[0]: p[1] for p in points}
-    wrists = {f: [(500.0, 410.0, 60.0)] for f in times}  # a wrist next to the apex
+    wrists = {f: [(500.0, 410.0, 60.0, 1, "near")] for f in times}  # next to the apex
     events = detect_events(points, wrists, times)
     assert [e["type"] for e in events] == ["hit"]
     assert abs(events[0]["frame"] - apex_i) <= 1 and 0 < events[0]["conf"] <= 1
@@ -140,17 +169,30 @@ def test_hit_at_wrist_and_no_event_on_a_straight_line() -> None:
     assert detect_events(straight, {}, {}) == []
 
 
-def test_bounce_inside_court_only() -> None:
-    pts = []
-    for f in range(20):  # down until frame 10, then up
-        t = f / FPS
-        y = 500 + 600 * t if f <= 10 else 500 + 600 * 10 / FPS - 500 * (t - 10 / FPS)
-        pts.append((f, t, 5.0 + 60 * t, y))
-    times = {p[0]: p[1] for p in pts}
-    events = detect_events(pts, {}, times)
-    assert [e["type"] for e in events] == ["bounce"] and abs(events[0]["frame"] - 10) <= 1
-    h_far = np.array([[1.0, 0, 1000], [0, 1.0, 0], [0, 0, 1]])  # projects far outside
-    assert detect_events(pts, {}, times, h_far) == []
+def test_same_turn_without_a_wrist_is_a_bounce_or_a_wall() -> None:
+    points, apex_i = v_path()  # the ball turns upward in the image: an impact
+    times = {p[0]: p[1] for p in points}
+    far_wrist = {f: [(1500.0, 900.0, 60.0, 1, "near")] for f in times}
+    events = detect_events(points, far_wrist, times)  # no homography: treated as in court
+    assert [e["type"] for e in events] == ["bounce"] and abs(events[0]["frame"] - apex_i) <= 1
+    behind = np.array([[0.01, 0, 0], [0, 0.01, -30.0], [0, 0, 1]])  # projects to y < 0 m
+    events = detect_events(points, far_wrist, times, behind)
+    assert [e["type"] for e in events] == ["wall"]
+
+
+def test_hits_alternate_sides_and_keep_their_distance() -> None:
+    cfg = EventConfig()
+    hit = lambda t, side, conf: {"t": t, "side": side, "conf": conf}  # noqa: E731
+    two = select_hits([hit(0.0, "near", 0.8), hit(0.3, "near", 0.9)], cfg, [])
+    assert [h["t"] for h in two] == [0.3]  # 0.3 s apart and same side: one hit
+    rally = [
+        hit(0.0, "near", 0.8),
+        hit(0.6, "near", 0.7),
+        hit(1.2, "far", 0.9),
+        hit(1.8, "near", 0.8),
+    ]
+    assert [h["side"] for h in select_hits(rally, cfg, [])] == ["near", "far", "near"]
+    assert len(select_hits(rally, cfg, [0.5])) == 4  # a rally break between 0.0 and 0.6
 
 
 def test_match_events_within_tolerance() -> None:
@@ -217,7 +259,7 @@ def test_ball_file_events_validated() -> None:
         for f in range(3)
     ]
     ev = BallEvent(frame=1, type="hit", conf=0.8, x=1.0, y=2.0)
-    assert BallFile(video=VIDEO, frames=frames, events=[ev]).schema_version == "1.2"
+    assert BallFile(video=VIDEO, frames=frames, events=[ev]).schema_version == "1.3"
     with pytest.raises(ValueError):
         BallFile(video=VIDEO, frames=frames, events=[ev.model_copy(update={"frame": 5})])
     with pytest.raises(ValueError):
@@ -238,7 +280,7 @@ def gt_ball(tmp_path, end: int = 29) -> BallFile:
 def test_stage_gt_replays_ground_truth(tmp_path) -> None:
     gt = gt_ball(tmp_path)
     ball, stage = run_stage({"detector": "gt", "ball_file": gt, "corners": CORNERS})
-    assert ball.frames == gt.frames and ball.schema_version == "1.2"
+    assert ball.frames == gt.frames and ball.schema_version == "1.3"
     assert stage.finalize()["kalman"] is False
     assert len(stage.detections()["frames"]) == 30
 

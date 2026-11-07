@@ -72,7 +72,9 @@ class BallStage(Stage):
         self.use_kalman = c["kalman"] if c["kalman"] is not None else kind != "gt"
         self.kcfg = KalmanConfig.from_dict(c.get("kalman_cfg") or {})
         self.ecfg = EventConfig.from_dict(c.get("events_cfg") or {})
-        self.tracker = BallTracker(self.kcfg) if self.use_kalman else None
+        self.tracker = (
+            BallTracker(self.kcfg, (video.width, video.height)) if self.use_kalman else None
+        )
 
         corners = c.get("corners")
         if corners is None and corners_path(video.path).exists():
@@ -135,7 +137,10 @@ class BallStage(Stage):
                 for f in results
                 if f.x is not None and f.frame in self.times
             ]
-            self.events = detect_events(points, self.wrists, self.times, self.homography, self.ecfg)
+            cuts_t = [self.times[f] for f in sorted(self.cuts)]
+            self.events = detect_events(
+                points, self.wrists, self.times, self.homography, self.ecfg, cuts_t
+            )
             events = [BallEvent(**e) for e in self.events]
         return BallFile(video=video, frames=results, events=events)
 

@@ -21,6 +21,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+from pipeline import config
 from pipeline.ball.evaluate import match_predictions
 from pipeline.ball.events import EventConfig, detect_events, match_events, wrists_from
 from pipeline.ball.kalman import KalmanConfig, raw_points, track
@@ -61,7 +62,12 @@ def main() -> None:
     pose = PoseFile.load(run / "pose.json")
     video = players.video
     start, end = video.start_frame, video.start_frame + video.n_frames - 1
-    gt = convert(args.match, start, end, run / "gt", args.dataset_root, video.path)
+    video_path = Path(video.path)
+    if not video_path.exists():  # e.g. a run made on Kaggle: the same video in the local dataset
+        video_path = (args.dataset_root or config.dataset_root()) / Path(
+            video.path.replace("\\", "/")
+        ).name
+    gt = convert(args.match, start, end, run / "gt", args.dataset_root, video_path)
     gt_ball = {f.frame: f for f in gt.files["ball.json"].frames}
     shots = gt.files.get("shots.json")
     hit_truth = sorted(s.hit_frame for s in shots.shots if s.hit_frame is not None) if shots else []
@@ -87,7 +93,7 @@ def main() -> None:
             wrists[pf.frame] = w
 
     raw = raw_points(frames, times, cands)
-    kal = track(frames, times, cands, cuts, kcfg)
+    kal = track(frames, times, cands, cuts, kcfg, (video.width, video.height))
     gt_cands = [
         None if (g := gt_ball.get(f)) is None or g.visible is None
         else ([(g.x, g.y, 1.0)] if g.visible else [])
@@ -97,7 +103,8 @@ def main() -> None:
 
     def events_of(points):
         pts = [(p.frame, p.t, p.x, p.y) for p in points if p.x is not None]
-        return detect_events(pts, wrists, t_of, homography, ecfg)
+        cuts_t = [t_of[f] for f in sorted(cuts) if f in t_of]
+        return detect_events(pts, wrists, t_of, homography, ecfg, cuts_t)
 
     result: dict[str, Any] = {
         "run": str(run),
@@ -109,6 +116,7 @@ def main() -> None:
         },
         "hits": {},
         "bounces": {},
+        "walls": {},
         "hit_truth": len(hit_truth),
         "tol_frames": args.tol,
     }
@@ -117,6 +125,7 @@ def main() -> None:
         hits = [e["frame"] for e in ev if e["type"] == "hit"]
         result["hits"][name] = match_events(hits, hit_truth, args.tol)
         result["bounces"][name] = sum(e["type"] == "bounce" for e in ev)
+        result["walls"][name] = sum(e["type"] == "wall" for e in ev)
 
     print(f"Ball on {args.match} {start}-{end} ({len(frames)} processed frames)")
     head = ("trajectory", "dist", "P", "R", "F1", "visF1", "FA rate")
@@ -132,7 +141,8 @@ def main() -> None:
     for name, m in result["hits"].items():
         print(
             f"  {name:12s} P {m['precision']:.3f} R {m['recall']:.3f} F1 {m['f1']:.3f} "
-            f"({m['tp']}/{m['pred']} predicted), bounces {result['bounces'][name]}"
+            f"({m['tp']}/{m['pred']} predicted), bounces {result['bounces'][name]}, "
+            f"walls {result['walls'][name]}"
         )
     if args.json:
         args.json.write_text(json.dumps(result, indent=1), encoding="utf-8")

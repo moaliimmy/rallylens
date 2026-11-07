@@ -54,14 +54,29 @@ stage:  # BallStage (pipeline/ball/stage.py) in pipeline.run
     max_gap_s: 0.3  # longest gap filled
     reinit_speed_px_s: 4000.0
     min_hits: 2
-  events_cfg:  # pipeline/ball/events.py
-    window_s: 0.1
+    fill_support: 2  # fill a gap only between >= 2 consecutive detections on each side
+    fill_edge_px: 15.0  # no fills this close to the picture's edge
+  events_cfg:  # pipeline/ball/events.py; tuned on FinalF val 14034-17021 only
+    window_s: 0.1  # velocity fit before / after each frame
     min_points: 2
     min_speed_px_s: 60.0
-    hit_angle_deg: 40.0
-    hit_speed_ratio: 1.8
-    hit_wrist_dist: 0.5  # x player bbox height
+    turn_deg: 30.0  # candidate: direction change ...
+    speed_ratio: 1.5  # ... or speed change by this factor
+    min_gap_s: 0.2  # one candidate per event
+    parabola_s: 0.2  # free-flight (quadratic) fit window each side: impact test
+    impact_px: 3.0  # bounce: fit residual above this
+    wall_impact_px: 8.0  # wall: a clear impact (lob tops also turn the ball down)
+    hit_wrist_dist: 0.5  # hit radius = this x player box height (the GT hitter rule)
+    hit_wrist_rel_max: 1.2  # wrist within 1.2 hit radii
     wrist_window_s: 0.07
-    min_vy_px_s: 60.0
-    court_margin_m: 0.5
-    min_gap_s: 0.2
+    hit_speedup: 0.8  # hit: s_out / s_in >= this ...
+    hit_turn_deg: 30.0  # ... or a turn this sharp
+    toward_min_near: -1.0  # off: image direction misleads (lobs); alternation enforces the net crossing
+    toward_min_far: -1.0  # off
+    snap_s: 0.1  # hit -> frame with the ball closest to the hitter's wrist (contact)
+    bounce_kink_px_s: 300.0  # bounce: vertical image velocity turns upward by this (px/s)
+    court_margin_m: 0.5  # bounce: inside the court plus this
+    wall_margin_m: 0.8  # wall rebound: projected point this close to a wall, or beyond
+    min_hit_gap_s: 0.5  # hits at least this far apart ...
+    alternate: true  # ... and alternating near / far (the ball crosses the net)
+    rally_gap_s: 2.0  # no ball this long (or a scene cut): a new rally, alternation restarts

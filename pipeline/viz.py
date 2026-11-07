@@ -1,13 +1,14 @@
 """Draw contract files (players, pose, ball, shots) onto the video, for checking them by eye.
 
 The ball is drawn with its trail over the last TRAIL_S seconds (detected points filled,
-Kalman-filled points hollow) and its events (HIT / BOUNCE) are marked for EVENT_S seconds."""
+Kalman-filled points hollow) and its events (HIT / BOUNCE / WALL) are marked for EVENT_S seconds."""
 
 from pathlib import Path
 
 import cv2
 
 from pipeline.schemas import COCO_KEYPOINTS, BallFile, PlayersFile, PoseFile, ShotsFile
+from pipeline.video_out import VideoWriter
 
 # COCO-17 skeleton as index pairs.
 _K = {name: i for i, name in enumerate(COCO_KEYPOINTS)}
@@ -29,6 +30,8 @@ COLOURS = {1: (60, 180, 255), 2: (0, 120, 255), 3: (80, 230, 80), 4: (255, 60, 1
 BALL = (0, 255, 255)
 HIT = (0, 0, 255)
 BOUNCE = (255, 255, 0)
+WALL = (255, 0, 255)
+EVENT_COLOURS = {"hit": HIT, "bounce": BOUNCE, "wall": WALL}
 FONT = cv2.FONT_HERSHEY_SIMPLEX
 TRAIL_S = 0.5
 EVENT_S = 0.5
@@ -49,7 +52,7 @@ def draw_ball(img, ball, trail=(), events=()) -> None:
             img, (round(ball.x), round(ball.y)), 10, BALL, 2 if ball.visible else 1, cv2.LINE_AA
         )
     for e in events:
-        colour = HIT if e.type == "hit" else BOUNCE
+        colour = EVENT_COLOURS[e.type]
         p = (round(e.x), round(e.y))
         cv2.drawMarker(img, p, colour, cv2.MARKER_TILTED_CROSS, 28, 3, cv2.LINE_AA)
         label = f"{e.type.upper()} {e.conf:.2f}"
@@ -125,8 +128,7 @@ def write_overlay(
     cap.set(cv2.CAP_PROP_POS_FRAMES, header.start_frame)
     out = Path(out)
     out.parent.mkdir(parents=True, exist_ok=True)
-    fourcc = cv2.VideoWriter_fourcc(*"mp4v")
-    writer = cv2.VideoWriter(str(out), fourcc, header.fps / step, (header.width, header.height))
+    writer = VideoWriter(out, header.fps / step, (header.width, header.height))  # H.264
     todo = set(wanted)
     written = 0
     for frame in frames:
