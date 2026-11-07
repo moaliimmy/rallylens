@@ -19,7 +19,7 @@ Every pipeline stage writes one JSON file into the output directory. The next st
 
 | Field | Type | Meaning |
 |---|---|---|
-| `schema_version` | string | Contract version, currently `"1.1"`. |
+| `schema_version` | string | Contract version, currently `"1.2"` (1.2 added ball.json `events`). |
 | `video.path` | string | Path of the input video. |
 | `video.fps` | float | Frames per second. |
 | `video.width` | int | Frame width in pixels. |
@@ -43,7 +43,7 @@ Every pipeline stage writes one JSON file into the output directory. The next st
 
 ## ball.json
 
-`frames`: one entry per frame.
+`frames`: one entry per frame. `events`: hits and bounces found in the ball trajectory (see below).
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -61,6 +61,15 @@ The four valid states:
 | Filled in | false | true | set | null |
 | Not found | false | false | null | null |
 | Not labelled | null | false | null | null |
+
+`events`: a list sorted by `frame` (empty for ground truth, which has no events). Found from the trajectory by `pipeline/ball/events.py`: a hit is a sharp change of direction or speed next to a player's wrist (pose); a bounce is the ball turning from moving down to moving up in the image, away from wrists, at a court position inside the court.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `frame` | int | Frame of the event (inside the file's frame range). |
+| `type` | `"hit"` \| `"bounce"` | Racket contact, or the ball bouncing on the ground. |
+| `conf` | float | Confidence of the event. |
+| `x`, `y` | float | Ball position at the event, in pixels. |
 
 ## pose.json
 

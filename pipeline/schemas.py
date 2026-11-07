@@ -8,7 +8,7 @@ from typing import Annotated, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
-SCHEMA_VERSION = "1.1"
+SCHEMA_VERSION = "1.2"
 
 # Keypoint order in pose.json (COCO-17).
 COCO_KEYPOINTS: tuple[str, ...] = (
@@ -39,6 +39,7 @@ Pixel = tuple[float, float]  # x, y in image pixels
 Keypoint = tuple[float, float, Conf]  # x, y in image pixels, confidence
 Side = Literal["near", "far"]  # half of the court, measured per frame
 ShotType = Literal["forehand", "backhand", "smash", "serve", "dropshot", "other"]
+BallEventType = Literal["hit", "bounce"]
 EndReason = Literal["winner", "error", "net", "out", "double_bounce", "fault", "other"]
 
 
@@ -155,12 +156,27 @@ class BallFrame(Schema):
         return self
 
 
+class BallEvent(Schema):
+    frame: FrameIndex
+    type: BallEventType
+    conf: Conf
+    x: float  # ball position at the event, image pixels
+    y: float
+
+
 class BallFile(StageFile):
     frames: list[BallFrame]
+    events: list[BallEvent] = []  # hits and bounces found in the trajectory, by frame
 
     @model_validator(mode="after")
     def _covers_video(self) -> Self:
         _check_frames([f.frame for f in self.frames], self.video)
+        first, n = self.video.start_frame, self.video.n_frames
+        frames = [e.frame for e in self.events]
+        if frames != sorted(frames):
+            raise ValueError("events must be sorted by frame")
+        if any(not first <= f < first + n for f in frames):
+            raise ValueError("event frames must be inside the video range")
         return self
 
 

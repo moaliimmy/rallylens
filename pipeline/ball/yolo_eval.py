@@ -25,6 +25,7 @@ import numpy as np
 
 from pipeline import config
 from pipeline.ball.data import BallDataset
+from pipeline.ball.detectors import ultralytics_boxes
 from pipeline.ball.evaluate import Point, Target, match_predictions, print_metrics
 from pipeline.ball.frames import frame_path
 from pipeline.sources import VideoFileSource
@@ -37,17 +38,12 @@ CONF_SWEEP = (0.05, 0.1, 0.15, 0.2, 0.25, 0.3, 0.4, 0.5, 0.6, 0.7)
 def ultralytics_detector(
     weights: str | Path, imgsz: int = 1280, device: str | int | None = None, min_conf: float = 0.05
 ) -> Detector:
-    from ultralytics import YOLO
-
-    model = YOLO(str(weights))
+    """The most confident box of the Ultralytics model (pipeline/ball/detectors.py)."""
+    boxes = ultralytics_boxes(weights, imgsz, device, min_conf)
 
     def detect(img: np.ndarray) -> Detection | None:
-        r = model.predict(img, imgsz=imgsz, conf=min_conf, device=device, verbose=False)[0]
-        if not len(r.boxes):
-            return None
-        i = int(r.boxes.conf.argmax())
-        x1, y1, x2, y2 = r.boxes.xyxy[i].tolist()
-        return (x1 + x2) / 2, (y1 + y2) / 2, float(r.boxes.conf[i])
+        found = boxes(img)
+        return max(found, key=lambda b: b[2]) if found else None
 
     return detect
 
