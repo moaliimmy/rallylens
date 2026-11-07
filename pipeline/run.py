@@ -4,19 +4,22 @@ The pipeline is frame-by-frame: a frame source (pipeline/sources.py) feeds each 
 through the stages in order (pipeline/stage.py, pipeline/runner.py), and sinks receive the
 per-frame results.
 
-Offline (--video): players -> pose -> court, written as our contract files, then rendering
-(overlay.mp4 on the video, court.mp4 top-down, heatmap_P<id>.png per player). Ball and
-shots are stubs: with --use-gt-ball / --use-gt-shots, ground truth converted from
-PadelTracker100 is used instead (the match is taken from the video name, e.g.
-2022_BCN_FinalF_1_sample.mp4 -> FinalF_1, or --match). Rallies and tactics are not
-implemented yet. With --stride N only every Nth frame is processed; the other frames are
-null in the output files and are left out of the videos (which then play at fps / N).
+Offline (--video): players -> pose -> ball -> court, written as our contract files, then
+rendering (overlay.mp4 on the video with the ball trail and events, court.mp4 top-down,
+heatmap_P<id>.png per player). The ball stage runs with --ball gt|yolo|tracknet (gt
+replays PadelTracker100 ground truth; --use-gt-ball is the same as --ball gt); its raw
+detections also go to ball_detections.json. Shots are a stub: --use-gt-shots uses ground
+truth (the match is taken from the video name, e.g. 2022_BCN_FinalF_1_sample.mp4 ->
+FinalF_1, or --match). Rallies and tactics are not implemented yet. With --stride N only
+every Nth frame is processed; the other frames are null in the output files and are left
+out of the videos (which then play at fps / N).
 
 Live (--live URL|INDEX): players + court on an RTSP/HTTP stream, a webcam index or a video
 file played as a stream; prints fps once per second. Needs --corners.
 
 Usage: python -m pipeline.run --video VIDEO --out DIR [--start 0] [--end 406] [--stride 1]
-       [--stages players,pose,court,render] [--use-gt-ball] [--use-gt-shots]
+       [--stages players,pose,court,render] [--ball gt|yolo|tracknet] [--ball-checkpoint PT]
+       [--no-kalman] [--use-gt-shots]
        python -m pipeline.run --live URL --corners FILE [--max-seconds 20]
 """
 
@@ -76,7 +79,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--corners", type=Path, default=None, help="Default: court_dir/<video>.yaml"
     )
-    parser.add_argument("--use-gt-ball", action="store_true", help="Use PadelTracker100 GT ball.")
+    parser.add_argument(
+        "--ball", choices=("gt", "yolo", "tracknet"), default=None, help="Ball detector."
+    )
+    parser.add_argument("--ball-checkpoint", type=Path, default=None, help="TrackNet best.pt.")
+    parser.add_argument("--no-kalman", action="store_true", help="Raw ball detections only.")
+    parser.add_argument("--use-gt-ball", action="store_true", help="Same as --ball gt.")
     parser.add_argument("--use-gt-shots", action="store_true", help="Use PadelTracker100 GT shots.")
     parser.add_argument("--match", default=None, help="GT match name (default: from video name).")
     parser.add_argument("--dataset-root", type=Path, default=None, help="Default: configs.")
@@ -89,12 +97,20 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         parser.error("--video and --out are required (or use --live)")
     if args.live is not None and args.corners is None:
         parser.error("--live needs --corners")
+    if args.use_gt_ball:
+        if args.ball not in (None, "gt"):
+            parser.error("--use-gt-ball conflicts with --ball " + args.ball)
+        args.ball = "gt"
+    args.use_gt_ball = args.ball == "gt"
+    if args.ball == "tracknet" and args.ball_checkpoint is None:
+        parser.error("--ball tracknet needs --ball-checkpoint")
     return args
 
 
 def run(args: argparse.Namespace) -> dict[str, Any]:
     """Run the requested stages offline; returns the report (timings and stage stats)."""
     # Imported here so `--help` and the stage list work without loading torch.
+    from pipeline.ball.stage import BallStage
     from pipeline.court.draw import write_court_video, write_heatmaps
     from pipeline.court.stage import CourtStage
     from pipeline.cuts import CutStage
@@ -104,7 +120,6 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
     from pipeline.pose.stage import PoseStage
     from pipeline.runner import JsonFileSink, Runner
     from pipeline.sources import VideoFileSource
-    from pipeline.stage import ReplayStage
     from pipeline.viz import write_overlay
 
     out: Path = args.out
@@ -116,7 +131,7 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
     report: dict[str, Any] = {}
     written: set[str] = set()
 
-    ball = shots = None
+    gt_ball = shots = None
     if args.use_gt_ball or args.use_gt_shots:
         match = args.match or infer_match(args.video)
         if match is None:
@@ -125,9 +140,7 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
         gt = convert(match, args.start, end, out / "gt", args.dataset_root, args.video)
         report["ground_truth"] = {"seconds": round(time.perf_counter() - t, 1), "notes": gt.notes}
         if args.use_gt_ball:
-            ball = gt.files["ball.json"]
-            ball.save(out / "ball.json")
-            written.add("ball.json")
+            gt_ball = gt.files["ball.json"]
         if args.use_gt_shots:
             shots = gt.files.get("shots.json")
             if shots is None:
@@ -137,18 +150,28 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
                 written.add("shots.json")
 
     # Scene cuts first (they reset the tracker), identity last (it needs pose and positions).
+    # Ball after pose (hits need the wrists) and before court (which projects the ball).
     stages = [CutStage(), PlayersStage()]
-    if ball is not None:
-        stages.append(ReplayStage("ball", ball))
     if "pose" in args.stages:
         stages.append(PoseStage())
+    ball_stage = None
+    if args.ball is not None:
+        ball_stage = BallStage()
+        stages.append(ball_stage)
     if "court" in args.stages:
         stages.append(CourtStage())
     stages.append(IdentityStage())
     configs = {
         "players": {"corners": args.corners},
-        "court": {"corners": corners, "ball": ball},
+        "court": {"corners": corners, "ball": gt_ball},
         "identity": {"corners": corners},
+        "ball": {
+            "detector": args.ball,
+            "ball_file": gt_ball,
+            "corners": corners,
+            "tracknet_checkpoint": args.ball_checkpoint,
+            **({"kalman": False} if args.no_kalman else {}),
+        },
     }
     sink = JsonFileSink(out)
     result = Runner(source, stages, [sink], configs).run()
@@ -164,6 +187,15 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
     identity = result["stages"]["identity"].pop("segments")
     (out / "identity.json").write_text(json.dumps(identity, indent=2), encoding="utf-8")
     result["stages"]["cuts"].pop("image_cut_frames")
+    ball = sink.files.get("ball.json")
+    if ball_stage is not None:
+        (out / "ball_detections.json").write_text(
+            json.dumps(ball_stage.detections()), encoding="utf-8"
+        )
+        kinds = [e.type for e in ball.events]
+        result["stages"]["ball"].update(
+            {"hits": kinds.count("hit"), "bounces": kinds.count("bounce")}
+        )
     report["runner"] = {k: v for k, v in result.items() if k != "stages"}
     report.update(result["stages"])
 
@@ -260,6 +292,8 @@ def main(argv: list[str] | None = None) -> None:
         if stage not in report:
             gt_flag = {"ball": args.use_gt_ball, "shots": args.use_gt_shots}.get(stage)
             note = "from GT" if gt_flag else "not implemented (stub)"
+            if stage == "ball":
+                note = "off (use --ball gt|yolo|tracknet)"
             if stage == "pose" or stage == "court":
                 note = "skipped (--stages)"
             print(f"  {stage:8} {note}")

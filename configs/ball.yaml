@@ -37,3 +37,31 @@ yolo:  # baseline (pipeline/ball/yolo_eval.py): best box above conf -> ball cent
   size: [1280, 720]  # frames as exported by scripts/make_yolo_ball_dataset.py
   imgsz: 1280
   conf: 0.25
+
+stage:  # BallStage (pipeline/ball/stage.py) in pipeline.run
+  detector: yolo  # gt | yolo | tracknet (run.py --ball)
+  yolo_weights: yolo11n_ball_best.pt  # file name in weights_dir (gitignored)
+  tracknet_checkpoint: null  # path to a TrackNet best.pt (run.py --ball-checkpoint)
+  device: cpu
+  fp16: false  # TrackNet half precision, CUDA only
+  kalman: null  # null: on for yolo/tracknet, off for gt (GT needs no filter)
+  events: true
+  kalman_cfg:  # pipeline/ball/kalman.py; pixels of the input video, seconds
+    accel_px_s2: 30000.0  # padel balls turn hard; tuned on GT (FinalF val range) with gate_chi2
+    meas_px: 4.0
+    init_speed_px_s: 1500.0
+    gate_chi2: 20.0  # wide (99.995% for 2 dof): hits stay in the track; far false boxes still out
+    max_gap_s: 0.3  # longest gap filled
+    reinit_speed_px_s: 4000.0
+    min_hits: 2
+  events_cfg:  # pipeline/ball/events.py
+    window_s: 0.1
+    min_points: 2
+    min_speed_px_s: 60.0
+    hit_angle_deg: 40.0
+    hit_speed_ratio: 1.8
+    hit_wrist_dist: 0.5  # x player bbox height
+    wrist_window_s: 0.07
+    min_vy_px_s: 60.0
+    court_margin_m: 0.5
+    min_gap_s: 0.2

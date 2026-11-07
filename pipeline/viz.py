@@ -1,4 +1,7 @@
-"""Draw contract files (players, pose, ball, shots) onto the video, for checking them by eye."""
+"""Draw contract files (players, pose, ball, shots) onto the video, for checking them by eye.
+
+The ball is drawn with its trail over the last TRAIL_S seconds (detected points filled,
+Kalman-filled points hollow) and its events (HIT / BOUNCE) are marked for EVENT_S seconds."""
 
 from pathlib import Path
 
@@ -24,11 +27,41 @@ SKELETON = [
 # BGR colour per player ID; none of them blue, so all stay readable on the blue court.
 COLOURS = {1: (60, 180, 255), 2: (0, 120, 255), 3: (80, 230, 80), 4: (255, 60, 160)}
 BALL = (0, 255, 255)
+HIT = (0, 0, 255)
+BOUNCE = (255, 255, 0)
 FONT = cv2.FONT_HERSHEY_SIMPLEX
+TRAIL_S = 0.5
+EVENT_S = 0.5
 
 
-def draw_frame(img, frame: int, players, poses, ball, shots: ShotsFile | None) -> None:
-    """Draw one frame's players (list or None), poses, ball frame and current shot in place."""
+def draw_ball(img, ball, trail=(), events=()) -> None:
+    """The ball (BallFrame), its trail (older BallFrames, oldest first) and recent events."""
+    pts = [b for b in trail if b.x is not None]
+    for i, b in enumerate(pts):
+        r = 2 + round(4 * (i + 1) / len(pts))
+        p = (round(b.x), round(b.y))
+        cv2.circle(img, p, r, BALL, -1 if b.visible else 1, cv2.LINE_AA)
+        if i:
+            q = (round(pts[i - 1].x), round(pts[i - 1].y))
+            cv2.line(img, q, p, BALL, 1, cv2.LINE_AA)
+    if ball is not None and ball.x is not None:
+        cv2.circle(
+            img, (round(ball.x), round(ball.y)), 10, BALL, 2 if ball.visible else 1, cv2.LINE_AA
+        )
+    for e in events:
+        colour = HIT if e.type == "hit" else BOUNCE
+        p = (round(e.x), round(e.y))
+        cv2.drawMarker(img, p, colour, cv2.MARKER_TILTED_CROSS, 28, 3, cv2.LINE_AA)
+        label = f"{e.type.upper()} {e.conf:.2f}"
+        cv2.putText(img, label, (p[0] + 16, p[1] - 16), FONT, 0.8, (0, 0, 0), 4)
+        cv2.putText(img, label, (p[0] + 16, p[1] - 16), FONT, 0.8, colour, 2)
+
+
+def draw_frame(
+    img, frame: int, players, poses, ball, shots: ShotsFile | None, trail=(), events=()
+) -> None:
+    """Draw one frame's players (list or None), poses, ball frame (with its trail and recent
+    events) and current shot in place."""
     for pose in poses or []:
         colour = COLOURS[pose.player_id]
         pts = [(round(k[0]), round(k[1])) if k else None for k in pose.keypoints]
@@ -46,8 +79,7 @@ def draw_frame(img, frame: int, players, poses, ball, shots: ShotsFile | None) -
         (tw, th), _ = cv2.getTextSize(label, FONT, 0.7, 2)
         cv2.rectangle(img, (x1, y1 - th - 14), (x1 + tw + 6, y1 - 2), (0, 0, 0), -1)
         cv2.putText(img, label, (x1 + 3, y1 - 8), FONT, 0.7, colour, 2)
-    if ball is not None and ball.x is not None:
-        cv2.circle(img, (round(ball.x), round(ball.y)), 10, BALL, 2, cv2.LINE_AA)
+    draw_ball(img, ball, trail, events)
 
     status = f"frame {frame}"
     if ball is not None and ball.visible is None:
@@ -80,6 +112,9 @@ def write_overlay(
     players_at = {f.frame: f.players for f in players.frames} if players else {}
     poses_at = {f.frame: f.poses for f in poses.frames} if poses else {}
     balls_at = {f.frame: f for f in balls.frames} if balls else {}
+    events = balls.events if balls else []
+    trail_n = max(1, round(TRAIL_S * header.fps))
+    event_n = max(1, round(EVENT_S * header.fps))
     frames = range(header.start_frame, header.start_frame + header.n_frames)
     wanted = [f for f in frames if players_at.get(f) is not None] if players else list(frames)
     if not wanted:
@@ -103,8 +138,17 @@ def write_overlay(
         ok, img = cap.read()
         if not ok:
             break
+        trail = [balls_at[f] for f in range(frame - trail_n, frame) if f in balls_at]
+        recent = [e for e in events if 0 <= frame - e.frame < event_n]
         draw_frame(
-            img, frame, players_at.get(frame), poses_at.get(frame), balls_at.get(frame), shots
+            img,
+            frame,
+            players_at.get(frame),
+            poses_at.get(frame),
+            balls_at.get(frame),
+            shots,
+            trail,
+            recent,
         )
         writer.write(img)
         written += 1
