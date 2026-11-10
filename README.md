@@ -6,7 +6,7 @@ You give it one fixed-camera video of a padel doubles match. It tracks the playe
 
 Pipeline stages (in `pipeline/`): players → ball → pose → court → shots → rallies → tactics. Each stage reads the previous stage's JSON and writes its own.
 
-**New to the project?** Start with [docs/HANDOVER.md](docs/HANDOVER.md): setup on a new Windows machine (`setup.ps1` installs everything and checks it), the repo and pipeline, current results, Kaggle notebooks, workflow rules and who does what.
+**New to the project?** Start with [docs/HANDOVER.md](docs/HANDOVER.md): setup on a new Windows machine (`setup.ps1` installs everything and checks it), the repo and pipeline, current results, Kaggle notebooks, workflow rules and the end-of-week checklist. The current state and the ordered task list are in [docs/STATUS.md](docs/STATUS.md).
 
 ## Setup (Windows, PowerShell)
 

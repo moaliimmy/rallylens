@@ -5,6 +5,10 @@ FYP (Bahria University, BSCS). AI padel tactical assistant: one fixed-camera pad
 Team: Muhammad Ali, Muhammad Zaviyar Choudhry. Supervisor: Dr. Asfia Bibi.
 Dataset: PadelTracker100 (Zenodo, doi:10.5281/zenodo.14653705).
 
+## Status
+At the start of every session, read docs/STATUS.md. Before ending a work week, update it.
+We work in alternating weeks (Ali, then Zaviyar), each on the whole project: take the next task from STATUS.md. Setup and the end-of-week checklist: docs/HANDOVER.md.
+
 ## Pipeline (each stage reads the previous stage's JSON, writes its own)
 1. players/  – YOLO (Ultralytics) + ByteTrack → players.json (exactly 4 stable IDs)
 2. ball/     – TrackNet-style heatmap model (3 stacked frames) + Kalman filter → ball.json
