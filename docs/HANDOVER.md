@@ -1,6 +1,6 @@
 # RallyLens handover
 
-For: Muhammad Zaviyar Choudhry, setting up RallyLens on a new Windows machine and taking over the backend / dashboard side. Written 2026-11 by Muhammad Ali.
+For: Muhammad Ali and Muhammad Zaviyar Choudhry, setting up RallyLens on a Windows machine and working on it in alternating weeks. The current state and the next tasks are in [STATUS.md](STATUS.md).
 
 ## What RallyLens is
 
@@ -153,31 +153,28 @@ The notebooks live on Ali's Kaggle account (`aliujtfrh`). Ask him to share them,
 - **Every model gets a simple baseline** before the complex version. Training runs on Kaggle/Colab, logged to W&B.
 - **Keep PRs small** and explain what changed and why. Ask before adding heavy dependencies.
 
-## Who does what
+## How we work: alternating weeks
 
-| | Ali | Zaviyar |
-|---|---|---|
-| Area | ML pipeline: rallies, tactics, models, evaluation | FastAPI backend, React dashboard, Docker, deployment, live mode |
-| Produces | the contract JSON files (`pipeline/`) | an API and a UI that read them (`backend/`, `frontend/`, `docker/`) |
+We work in **alternating weeks**: Ali one week, Zaviyar the next. Each of us works on the **whole project** that week. There is no fixed split between ML and the app.
 
-**The JSON data contract is the interface between us.** The backend reads the files of one output folder through `pipeline/schemas.py` and serves them; the dashboard never depends on pipeline internals. You can build the whole UI now against the existing outputs: run `setup.ps1`, then use `data/setup_check/`, or GT files from `scripts/convert_gt.py`. `rallies.json` and `report.json` are already specified in the contract, so you can mock them before they exist.
+- **Start of your week:** read [STATUS.md](STATUS.md), take the next task from its "Next" list (top first), and note it under "In progress" with your branch.
+- **The JSON data contract is the interface between the pipeline and the app.** The backend reads one output folder's files through `pipeline/schemas.py` and serves them; the dashboard never depends on pipeline internals. App work can start against existing outputs (`data/setup_check/` from `setup.ps1`, or GT files from `scripts/convert_gt.py`). `rallies.json` and `report.json` are already specified, so they can be mocked before they exist.
+
+### End-of-week checklist
+
+Before the week passes to the other person:
+
+- [ ] **Everything merged or pushed.** Finished work is merged through PRs. Unfinished work is pushed to its branch, with no local-only commits or stashes.
+- [ ] **CI green** on `main` and on every open PR.
+- [ ] **[STATUS.md](STATUS.md) updated:**
+  - Done, with PR numbers;
+  - In progress, with branch and what's left;
+  - Next;
+  - Notes/decisions;
+  - Models & data changed.
+- [ ] **Changed models / data uploaded** to the Google Drive folder RallyLens, in the same paths as the repo (`models/...`, `data/run/...`) and listed in STATUS.md.
+- [ ] **30-minute handover call:** walk through STATUS.md, open PRs, anything half-done, and the next task.
 
 ## What's next
 
-**Ali (pipeline):**
-- **Rallies stage** (`rallies.json`): segment rallies from ball / shot / cut signals, with outcome and winner where possible.
-- **Tactics stage** (`report.json`): per-player stats (shot mix, positions, distance, net time) and 3–5 rule-based + XGBoost/RF insights with evidence rallies.
-- **Shot classifier:** the `other` class, serves, and fewer duplicate candidates.
-- **Players / pose on more than the sample clip:** identity hand-labels for IDF1 / ID switches, PCK on body joints only; then work through [polish_later.md](polish_later.md).
-- **Final evaluation on the test split, once,** at the end.
-
-**Zaviyar (app):**
-- **FastAPI:** upload or select a video, run or load a pipeline output, serve the contract files and videos.
-- **React + Vite + Recharts dashboard:**
-  - overlay video;
-  - top-down court with player and ball positions;
-  - shot timeline;
-  - per-player stats;
-  - insights.
-- **Docker:** `docker/docker-compose.yml` with the backend, frontend and an ffmpeg-enabled pipeline image (CPU; GPU optional).
-- **Live mode in the app,** using `pipeline.run --live` (players + court today), and deployment.
+The ordered task list is the "Next" section of [STATUS.md](STATUS.md). Whoever's week it is takes the top item.
