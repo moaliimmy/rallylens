@@ -104,7 +104,7 @@ Any contract change goes into the doc and `schemas.py` in the same PR, and we bo
 
 ## Current results
 
-All numbers are on the **validation** block (frames 14,034–17,021 of each match) of our own pipeline's output. The test block (17,112–20,099) is untouched.
+Unless a row says otherwise, numbers are on the **validation** block (frames 14,034–17,021 of each match) of our own pipeline's output. Players and pose were measured on the sample clip (FinalF frames 0–406). The test block (17,112–20,099) is untouched.
 
 | Part | Result | Notes |
 |---|---|---|
@@ -117,7 +117,8 @@ All numbers are on the **validation** block (frames 14,034–17,021 of each matc
 | Shots (XGBoost, `shots_v2`) | macro-F1 0.576 (±3) / 0.584 (±6); hits P 0.767, R 0.723, F1 0.744 (±3) and F1 0.812 (±6); shot-type accuracy on matched hits 0.828 | 137 val shots, so per-class numbers are noisy. Weak classes: `other` (F1 about 0.1) and serves (8 in val). RF 0.526, GRU 0.506 macro-F1 |
 | Candidate recall ceiling | 0.949 (±3) / 0.985 (±6) | share of GT shots the classifier can possibly find |
 | Dropshot rule | 1 of the 2 GT dropshots that have a candidate | only 5 dropshots in the labels |
-| Players / pose | not yet measured as numbers | `scripts/eval_players.py`, `scripts/eval_pose.py` exist; see [polish_later.md](polish_later.md) |
+| Players (yolo11n), sample clip | recall 0.999 at IoU 0.3; AP@0.5 0.80 (near 0.89, far 0.67); yolo11s AP@0.5 0.84; 4 players in 100% of frames | sample clip, FinalF frames 0–406, `scripts/eval_players.py`. GT boxes are about 20% tighter than YOLO's, which lowers the IoU-0.5 scores |
+| Pose (yolo11n-pose), sample clip | PCK@0.2 0.90 (near 0.85, far 0.95) | sample clip, FinalF frames 0–406, `scripts/eval_pose.py`. Near players score lower because of the face keypoints |
 
 Full shot metrics, per class and at both tolerances, are in `models/shots/shots_v2/metrics.json` and the README.
 
@@ -127,14 +128,15 @@ Training and full-match runs happen on Kaggle GPUs (T4), never locally. Every no
 
 | Notebook | What it does | Output used by |
 |---|---|---|
-| `pt100-data` | The PadelTracker100 dataset as a Kaggle input (`/kaggle/input/.../pt100-data/pt100`) | every notebook below |
-| Frame extraction | `scripts/extract_frames.py` / `scripts/make_yolo_ball_dataset.py`: 512×288 frames (`frames512`) and the YOLO ball dataset (`yolo_ball`) | ball-tracknet, ball-yolo |
-| `ball-tracknet` | Trains the TrackNet ball model (`pipeline.ball.train`, auto epochs, resumable) and evaluates it | comparison with YOLO |
+| `pt100-data` | The full PadelTracker100 dataset (videos + labels) as a Kaggle input (`/kaggle/input/.../pt100-data/pt100`) | every notebook below |
+| `pt100-frames` | Frame extraction for ball training: `scripts/extract_frames.py` (512×288 frames, `frames512`) and `scripts/make_yolo_ball_dataset.py` (YOLO ball dataset, `yolo_ball`) | `ball-tracknet`, `ball-yolo` |
+| `rallylens-gpu-benchmark` | GPU speed test of players → pose → court per stride / batch (`scripts/bench_gpu.py`) | `docs/benchmarks/` |
 | `ball-yolo` | Trains the YOLO11n ball detector (`yolo detect train`) and scores it with our metrics (`pipeline.ball.yolo_eval`) | `models/yolo11n_ball_best.pt` |
-| `ball-hits-runs` | `pipeline.run --ball yolo` on the val ranges of both matches | hit-detection tuning |
+| `ball-tracknet` | Trains the TrackNet ball model (`pipeline.ball.train`, auto epochs, resumable) and evaluates it | comparison with YOLO |
+| `ball-stage-eval` | Runs the ball stage (`pipeline.run --ball yolo`: detector + Kalman filter + events) and scores it against GT with `scripts/eval_ball.py` | ball-stage results |
+| `ball-hits-runs` | `pipeline.run --ball yolo` on the val ranges of both matches | hit-detection tuning (`scripts/diag_ball.py`, `scripts/eval_ball.py`) |
 | `shots-runs` | `pipeline.run --ball yolo --stages players,pose,court` on frames 0–17,021 of both matches | `data/run/finalf_0_17021`, `data/run/finalm_0_17021` |
 | `shots-train` | `pipeline.shots.train`: builds the shot dataset and trains RF / XGBoost / GRU with pinned scikit-learn / xgboost | `models/shots/shots_v2/` |
-| GPU benchmark | `scripts/bench_gpu.py` | `docs/benchmarks/` |
 
 The notebooks live on Ali's Kaggle account (`aliujtfrh`). Ask him to share them, together with the `pt100-data` input and the run outputs, then copy them into your account. Use **your own** secrets (Kaggle: Add-ons → Secrets):
 - `GH_TOKEN`: a GitHub fine-grained token with read access to `moaliimmy/rallylens` contents. The notebooks clone with it and then strip it from the remote URL. Never print it.
@@ -166,7 +168,7 @@ The notebooks live on Ali's Kaggle account (`aliujtfrh`). Ask him to share them,
 - **Rallies stage** (`rallies.json`): segment rallies from ball / shot / cut signals, with outcome and winner where possible.
 - **Tactics stage** (`report.json`): per-player stats (shot mix, positions, distance, net time) and 3–5 rule-based + XGBoost/RF insights with evidence rallies.
 - **Shot classifier:** the `other` class, serves, and fewer duplicate candidates.
-- **Measure players / pose** (identity hand-labels, PCK) and work through [polish_later.md](polish_later.md).
+- **Players / pose on more than the sample clip:** identity hand-labels for IDF1 / ID switches, PCK on body joints only; then work through [polish_later.md](polish_later.md).
 - **Final evaluation on the test split, once,** at the end.
 
 **Zaviyar (app):**
