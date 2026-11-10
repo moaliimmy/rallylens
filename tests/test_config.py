@@ -2,7 +2,14 @@ from pathlib import Path
 
 import pytest
 
-from pipeline.config import DATASET_ROOT_ENV, dataset_root, load_paths
+from pipeline.config import (
+    DATASET_ROOT_ENV,
+    REPO_ROOT,
+    dataset_root,
+    is_absolute,
+    load_paths,
+    path,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -31,3 +38,19 @@ def test_env_var_overrides_dataset_root(tmp_path, monkeypatch) -> None:
     local = tmp_path / "pt100"  # absolute on any OS ("/kaggle/..." has no drive on Windows)
     monkeypatch.setenv(DATASET_ROOT_ENV, str(local))
     assert dataset_root(tmp_path) == local
+
+
+@pytest.mark.parametrize("value", ["D:/mine", r"E:\datasets\pt100", "C:/x/y"])
+def test_drive_paths_are_absolute_on_any_os(tmp_path, value) -> None:
+    """A Windows drive path is never joined to the repo root, also on Linux (CI, Kaggle),
+    where pathlib alone would call it relative."""
+    (tmp_path / "paths.yaml").write_text(f"dataset_root: '{value}'\n", encoding="utf-8")
+    assert is_absolute(value)
+    assert dataset_root(tmp_path) == Path(value)
+    assert not str(dataset_root(tmp_path)).startswith(str(REPO_ROOT))
+
+
+def test_relative_paths_resolve_against_the_repo(tmp_path) -> None:
+    (tmp_path / "paths.yaml").write_text("weights_dir: models\n", encoding="utf-8")
+    assert not is_absolute("models")
+    assert path("weights_dir", tmp_path) == REPO_ROOT / "models"

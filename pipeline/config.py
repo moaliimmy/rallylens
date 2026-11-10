@@ -5,7 +5,7 @@ files (e.g. on Kaggle, where the dataset is mounted under /kaggle/input/...).
 """
 
 import os
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any
 
 import yaml
@@ -28,10 +28,17 @@ def load_paths(config_dir: str | Path = CONFIG_DIR) -> dict[str, Any]:
     return paths
 
 
+def is_absolute(p: str | Path) -> bool:
+    """Absolute on this OS, or a Windows drive path (E:/data, D:\\x) on any OS: paths.yaml
+    is shared between Windows laptops and Linux (Kaggle, CI), and a drive path is never
+    meant relative to the repo."""
+    return Path(p).is_absolute() or PureWindowsPath(p).is_absolute()
+
+
 def path(key: str, config_dir: str | Path = CONFIG_DIR) -> Path:
     """A path from paths.yaml; relative paths are resolved against the repo root."""
     p = Path(load_paths(config_dir)[key])
-    return p if p.is_absolute() else REPO_ROOT / p
+    return p if is_absolute(p) else REPO_ROOT / p
 
 
 def dataset_root(config_dir: str | Path = CONFIG_DIR) -> Path:
