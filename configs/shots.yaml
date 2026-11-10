@@ -3,10 +3,21 @@ classes: [forehand, backhand, smash, serve, other, none]  # dropshot: rule hook 
 split_scheme: time_block  # configs/splits.yaml; never the test block until final evaluation
 train_splits: [train]  # shots are labelled only up to frame 20,099 (no train_extra labels)
 val_splits: [val]
-match_tol_frames: 3  # candidate <-> GT hit frame
+match_tol_frames: 3  # candidate <-> GT hit frame (training labels)
+report_tols: [3, 6]  # metrics are reported at each of these tolerances (frames)
 decision:  # pipeline/shots/models.decide; fixed a priori, not tuned on val
   shot_threshold: 0.5  # P(not none) for a shot
   min_shot_gap_s: 0.4  # two shots can't be closer: keep the most likely
+
+serve:  # pipeline/shots/serve.py: the most serve-like candidate at a rally start -> serve
+  enabled: true
+  baseline_m: 3.5  # hitter within this of the back wall. Train GT serves: 1.7-3.2 m from it,
+  # none within 1 m (servers stand behind the service line, 3.05 m)
+  window_s: 3.0  # candidates this soon after the rally's first one are eligible
+  min_p_serve: 0.05  # ... with at least this P(serve)
+  min_shot_gap_s: 0.4  # other shots this close to the serve are dropped
+  demote: true  # other predicted serves -> their most likely other shot
+  # window_s / min_p_serve: chosen on train out-of-fold predictions (xgb), not on val
 
 candidates:  # pipeline/shots/candidates.py: the ball-event detector in high-recall mode
   events:  # overrides configs/ball.yaml stage.events_cfg
@@ -28,7 +39,13 @@ features:  # pipeline/shots/features.py
 
 models:  # pipeline/shots/models.py
   rf: {n_estimators: 500, min_samples_leaf: 2, max_features: sqrt}
-  xgb: {n_estimators: 400, max_depth: 4, learning_rate: 0.05, subsample: 0.8, colsample_bytree: 0.5}
+  xgb:
+    n_estimators: 400
+    max_depth: 4
+    learning_rate: 0.05
+    subsample: 0.8
+    colsample_bytree: 0.5
+    n_jobs: 4  # fixed: XGBoost's trees depend on the thread count
   gru:
     hidden: 64
     dropout: 0.3
@@ -39,8 +56,8 @@ models:  # pipeline/shots/models.py
     noise: 0.03  # keypoint / ball noise, torso units (train only)
     time_shift: 1  # random shift of the window by up to this many steps (train only)
     mirror_p: 0.0  # mirror x + swap left/right keypoints, label unchanged (a left-hander)
-    seed: 0
-    device: auto
+    device: cpu  # CPU for repeatable numbers (GPU kernels differ); small model, ~1 min
+    threads: 4  # fixed CPU threads (float sums in the same order)
 
 dropshot:  # rule hook, not learned: a slow ball that lands close to the net
   enabled: true
@@ -50,10 +67,13 @@ dropshot:  # rule hook, not learned: a slow ball that lands close to the net
   max_flight_s: 2.0
 
 train:
-  run_name: shots_v1
+  run_name: shots_v2
+  seed: 0  # every model and shuffle
+  seed_runs: 5  # tree models are also trained with seeds 0..n-1: mean +- std in metrics.json
+  pins: {scikit-learn: 1.9.1, xgboost: 3.2.0}  # warned if different (pip install these)
   out_dir: shots  # under weights_dir (gitignored)
   cache_dir: data/shots  # dataset cache (gitignored)
   wandb_project: rallylens  # logged only if WANDB_API_KEY is set
 
 stage:  # ShotsStage in pipeline.run --shots model
-  model: shots/shots_v1/model_xgb.joblib  # under weights_dir; run.py --shots-model overrides
+  model: shots/shots_v2/model_xgb.joblib  # under weights_dir; run.py --shots-model overrides

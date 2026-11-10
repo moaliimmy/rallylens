@@ -247,16 +247,40 @@ class Cut:
     is_cut = False
 
 
-def test_shots_stage_writes_a_valid_file(tmp_path) -> None:
-    frames, times, players, pose, ball, court, video = scene()
-    stage = ShotsStage()
-    stage.init({"model": FakeModel(), "corners": None}, video)
+def feed(stage: ShotsStage, sc) -> ShotsFile:
+    """Drive a stage like the runner + JSON sink do: process(), rewrite(), make_file()."""
+    frames, times, players, pose, ball, court, video = sc
     for f, t in zip(frames, times, strict=True):
         assert stage.process(f, None, {"timestamp": t, "cuts": Cut()}) is None
     for name, per_frame in (("players", players), ("pose", pose), ("ball", ball), ("court", court)):
         for r in per_frame:
             assert stage.rewrite(name, r.frame, r) is r
-    out = stage.make_file(video, [None] * len(frames))
+    return stage.make_file(video, [None] * len(frames))
+
+
+def test_shots_stage_serve_rule() -> None:
+    """The scene's only shot starts the rally from 3 m in front of the back wall: a serve
+    when the model gives it some P(serve), not when it gives none."""
+    sc = scene()
+
+    class ServeLike(FakeModel):
+        def predict_proba(self, seq, static):
+            p = super().predict_proba(seq, static)
+            p[:, CLASSES.index("forehand")] -= 0.1
+            p[:, CLASSES.index("serve")] = 0.1
+            return p
+
+    for model, expected in ((ServeLike(), "serve"), (FakeModel(), "forehand")):
+        stage = ShotsStage()
+        stage.init({"model": model, "corners": None}, sc[-1])
+        assert [s.shot_type for s in feed(stage, sc).shots] == [expected]
+
+
+def test_shots_stage_writes_a_valid_file(tmp_path) -> None:
+    frames, times, players, pose, ball, court, video = scene()
+    stage = ShotsStage()
+    stage.init({"model": FakeModel(), "corners": None, "serve": {"enabled": False}}, video)
+    out = feed(stage, scene())
     (shot,) = out.shots
     assert shot.shot_type == "forehand" and shot.player_id == 1
     assert abs(shot.hit_frame - 30) <= 1 and shot.original_label is None
@@ -275,3 +299,121 @@ def test_run_args_shots() -> None:
         parse_args([*base, "--shots", "model"])  # needs --ball
     with pytest.raises(SystemExit):
         parse_args([*base, "--ball", "gt", "--shots", "model", "--use-gt-shots"])
+
+
+# serve rule
+
+
+def serve_case():
+    """One match, two rallies (break between them). Candidates (t, hitter court y):
+    rally 0: 0.0 s pre-serve bounce (y 18, decided none), 0.6 s real serve (y 18, decided
+    none, P(serve) 0.3), 1.6 s return (y 2, decided forehand); rally 1: 10.0 s forehand
+    from mid-court (y 8) that the classifier called a serve."""
+    from pipeline.shots.serve import SERVE
+
+    none, fh = CLASSES.index("none"), CLASSES.index("forehand")
+    proba = np.zeros((4, len(CLASSES)), np.float32)
+    proba[0, [none, SERVE]] = 0.98, 0.02
+    proba[1, [none, SERVE, fh]] = 0.6, 0.3, 0.1
+    proba[2, [fh, none]] = 0.8, 0.2
+    proba[3, [SERVE, fh, none]] = 0.5, 0.3, 0.2
+    pred = np.array([none, none, fh, SERVE])
+    t = np.array([0.0, 0.6, 1.6, 10.0])
+    return pred, proba, t, np.zeros(4), np.array([0, 0, 0, 1]), np.array([18.0, 18.0, 2.0, 8.0])
+
+
+def test_serve_rule_promotes_rally_start_and_demotes_elsewhere() -> None:
+    from pipeline.shots.serve import ServeConfig, apply
+
+    pred, proba, t, g, rally, y = serve_case()
+    out = apply(pred, proba, t, g, rally, y, ServeConfig())
+    assert [CLASSES[i] for i in out] == ["none", "serve", "forehand", "forehand"]
+    off = apply(pred, proba, t, g, rally, y, ServeConfig(enabled=False))
+    assert (off == pred).all()
+    keep = apply(pred, proba, t, g, rally, y, ServeConfig(demote=False))
+    assert CLASSES[keep[3]] == "serve"
+    deep = apply(pred, proba, t, g, rally, y, ServeConfig(baseline_m=1.0))  # nobody that deep
+    assert CLASSES[deep[1]] == "none"
+
+
+def test_behind_baseline_both_ends() -> None:
+    from pipeline.shots.serve import behind_baseline
+
+    assert behind_baseline(np.array([0.5, 3.0, 10.0, 17.0, 19.5, np.nan]), 3.5).tolist() == [
+        True, True, False, True, True, False,
+    ]  # fmt: skip
+
+
+# evaluation at several tolerances
+
+
+def e2e_data():
+    """One match: GT forehand hit at 100 and serve at 200; candidates at 105 and 200."""
+    return {
+        "match": np.array(["M", "M"]),
+        "frame": np.array([105, 200]),
+        "gt_split": np.array(["val", "val"]),
+        "gt_match": np.array(["M", "M"]),
+        "gt_first": np.array([95, 195]),
+        "gt_last": np.array([110, 205]),
+        "gt_hit": np.array([100, 200]),
+        "gt_type": np.array(["forehand", "serve"]),
+        "gt_label": np.array(["Forehand", "Serve"]),
+    }
+
+
+def test_end_to_end_tolerance_and_per_type() -> None:
+    from pipeline.shots.evaluate import end_to_end
+
+    pred = np.array([CLASSES.index("forehand"), CLASSES.index("serve")])
+    tight = end_to_end(e2e_data(), pred, "val", 3)
+    loose = end_to_end(e2e_data(), pred, "val", 6)
+    assert tight["hits_matched"] == 1 and loose["hits_matched"] == 2  # 105 is 5 frames off
+    assert tight["per_type"]["serve"]["f1"] == 1.0
+    assert tight["per_type"]["forehand"] == {
+        "precision": 0.0, "recall": 0.0, "f1": 0.0, "right": 0, "pred": 1, "true": 1,
+    }  # fmt: skip
+    assert loose["per_type"]["forehand"]["f1"] == 1.0 and loose["type_accuracy"] == 1.0
+
+
+# reproducibility
+
+
+def test_tree_models_repeat_exactly() -> None:
+    seq, static, y = toy_data()
+    X = summary(seq, static, FeatureConfig())
+    for kind in ("rf", "xgb"):
+        a = fit_tree(make_tree(kind, {"n_estimators": 10}, seed=3), X, y).predict_proba(X)
+        b = fit_tree(make_tree(kind, {"n_estimators": 10}, seed=3), X, y).predict_proba(X)
+        assert np.array_equal(a, b)
+    assert make_tree("xgb", {}).get_params()["n_jobs"] == 4  # fixed thread count
+
+
+def test_gru_repeats_exactly() -> None:
+    seq, static, y = toy_data(60)
+    p = {"hidden": 8, "dropout": 0.1, "epochs": 2, "batch": 16, "lr": 0.01, "weight_decay": 0.0,
+         "noise": 0.01, "time_shift": 1, "device": "cpu", "threads": 1, "seed": 5}  # fmt: skip
+    a = train_gru((seq, static, y), None, p).state_dict()
+    b = train_gru((seq, static, y), None, p).state_dict()
+    assert all(np.array_equal(a[k].numpy(), b[k].numpy()) for k in a)
+
+
+def test_fingerprint_and_environment() -> None:
+    from pipeline.shots.dataset import fingerprint
+    from pipeline.shots.train import environment
+
+    d = {"y": np.array([1, 2]), "match": np.array(["a", "b"]), "t": np.array([0.5, 1.0])}
+    assert fingerprint(d) == fingerprint({k: v.copy() for k, v in d.items()})
+    assert fingerprint(d) != fingerprint({**d, "t": np.array([0.5, 1.0 + 1e-12])})
+    env = environment({"numpy": "0.0.0"})
+    assert env["libraries"]["numpy"] and env["python"]
+    assert env["pin_mismatch"]["numpy"]["pinned"] == "0.0.0"
+
+
+def test_time_folds_are_contiguous_per_match() -> None:
+    from pipeline.shots.train import time_folds
+
+    d = {"match": np.array(["A"] * 10 + ["B"] * 10), "t": np.tile(np.arange(10.0), 2)}
+    folds = time_folds(d, np.ones(20, bool), 5)
+    assert folds[:10].tolist() == [0, 0, 1, 1, 2, 2, 3, 3, 4, 4]
+    assert (folds[10:] == folds[:10]).all()

@@ -29,18 +29,22 @@ def class_weights(y: np.ndarray, n: int = len(CLASSES)) -> np.ndarray:
 
 
 def make_tree(kind: str, params: dict[str, Any], seed: int = 0):
+    """A tree model with a fixed seed. Reproducibility: a random forest gives the same
+    trees for any n_jobs; XGBoost's hist trees depend on the thread count (float sums in
+    a different order), so n_jobs comes from the config (fixed) and defaults to 4."""
+    params = dict(params)
     if kind == "rf":
         from sklearn.ensemble import RandomForestClassifier
 
-        return RandomForestClassifier(
-            class_weight="balanced", n_jobs=-1, random_state=seed, **params
-        )
+        params.setdefault("n_jobs", -1)
+        return RandomForestClassifier(class_weight="balanced", random_state=seed, **params)
     if kind == "xgb":
         from xgboost import XGBClassifier
 
+        params.setdefault("n_jobs", 4)
         return XGBClassifier(
             objective="multi:softprob", num_class=len(CLASSES), tree_method="hist",
-            n_jobs=-1, random_state=seed, **params,
+            random_state=seed, **params,
         )  # fmt: skip
     raise ValueError(f"unknown tree model {kind!r}")
 
@@ -68,6 +72,21 @@ def _torch():
     import torch
 
     return torch
+
+
+def seed_everything(seed: int, threads: int | None = None) -> None:
+    """Seed Python, NumPy and torch, use deterministic torch kernels and (optionally) a
+    fixed CPU thread count, so a GRU run is repeatable on the same kind of device. CPU and
+    GPU results still differ (different kernels)."""
+    import random
+
+    torch = _torch()
+    random.seed(seed)
+    np.random.seed(seed)
+    torch.manual_seed(seed)
+    torch.use_deterministic_algorithms(True, warn_only=True)
+    if threads:
+        torch.set_num_threads(int(threads))
 
 
 def build_gru(n_ch: int, n_static: int, hidden: int, dropout: float):
@@ -133,9 +152,9 @@ def train_gru(
     """Train on (seq, static, y); keep the epoch with the best val score (score(y, pred),
     e.g. macro-F1) - val then picks the epoch, so val numbers are slightly optimistic."""
     torch = _torch()
-    torch.manual_seed(p.get("seed", 0))
+    seed_everything(p.get("seed", 0), p.get("threads"))
     rng = np.random.default_rng(p.get("seed", 0))
-    dev = _device(p.get("device", "auto"))
+    dev = _device(p.get("device", "cpu"))
     seq, static, y = train
     model = build_gru(seq.shape[2], static.shape[1], p["hidden"], p["dropout"]).to(dev)
     opt = torch.optim.AdamW(model.parameters(), lr=p["lr"], weight_decay=p["weight_decay"])

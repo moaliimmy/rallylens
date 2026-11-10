@@ -6,7 +6,8 @@ JSON sink calls on every stage's final per-frame results (after the ball smoothi
 identity relabelling, since this stage runs last) - collects players, pose, ball and court;
 make_file() then proposes hit candidates (pipeline/shots/candidates.py), extracts
 features, classifies them with the trained ShotModel, applies the shot decision
-(pipeline/shots/models.decide) and the dropshot rule (pipeline/shots/dropshot.py), and
+(pipeline/shots/models.decide), the serve rule (pipeline/shots/serve.py) and the dropshot
+rule (pipeline/shots/dropshot.py), and
 builds the contract file. Each shot: hit_frame = the candidate, start / end = hit -
 before_s / + after_s (clipped to the video), conf = the class probability, player_id = the
 hitter (final ids), original_label null. Not available live (needs the future of each hit).
@@ -29,6 +30,8 @@ from pipeline.shots.context import from_frames
 from pipeline.shots.dropshot import DropshotConfig, check, floor_bounces, hitter_position
 from pipeline.shots.features import extract_all
 from pipeline.shots.models import ShotModel, decide
+from pipeline.shots.serve import ServeConfig, rally_context
+from pipeline.shots.serve import apply as serve_rule
 from pipeline.stage import Stage
 
 INPUTS = ("players", "pose", "ball", "court")
@@ -42,7 +45,8 @@ class ShotsStage(Stage):
         """cfg: "model" (a ShotModel, for tests) or "model_path" (default: configs/shots.yaml
         stage.model under weights_dir), "corners" (4 points or a file; default
         court_dir/<video>.yaml)."""
-        self.cfg = c = {**load_cfg(), **{k: cfg[k] for k in ("decision", "dropshot") if k in cfg}}
+        keys = ("decision", "dropshot", "serve")
+        self.cfg = c = {**load_cfg(), **{k: cfg[k] for k in keys if k in cfg}}
         model = cfg.get("model")
         if model is None:
             path = Path(cfg.get("model_path") or config.path("weights_dir") / c["stage"]["model"])
@@ -55,6 +59,7 @@ class ShotsStage(Stage):
         self.ecfg = event_config(c)
         self.bcfg = EventConfig.from_dict(load_stage_cfg()["events_cfg"])
         self.dcfg = DropshotConfig.from_dict(c["dropshot"])
+        self.scfg = ServeConfig.from_dict(c.get("serve", {"enabled": False}))
         corners = cfg.get("corners")
         if corners is None and corners_path(video.path).exists():
             corners = corners_path(video.path)
@@ -92,7 +97,11 @@ class ShotsStage(Stage):
         proba = self.model.predict_proba(seq, static)
         dec = self.cfg["decision"]
         t = np.array([c["t"] for c in cands])
-        pred = decide(proba, t, np.zeros(len(cands)), dec["shot_threshold"], dec["min_shot_gap_s"])
+        groups = np.zeros(len(cands), np.int64)
+        pred = decide(proba, t, groups, dec["shot_threshold"], dec["min_shot_gap_s"])
+        if self.scfg.enabled and len(cands):
+            rally, hitter_y = rally_context(arrays, cands, self.bcfg.rally_gap_s)
+            pred = serve_rule(pred, proba, t, groups, rally, hitter_y, self.scfg)
         bounces = floor_bounces(arrays, self.bcfg) if self.dcfg.enabled else []
         first, last = video.start_frame, video.start_frame + video.n_frames - 1
         fcfg = self.model.fcfg

@@ -38,6 +38,9 @@ os.environ["RALLYLENS_DATASET_ROOT"] = "/kaggle/input/notebooks/aliujtfrh/pt100-
 
 ## Commands
 
+CI (`.github/workflows/ci.yml`) runs ruff and pytest on Python 3.11 and 3.13 for every pull request; tests marked `weights` (model weights) or `data` (full dataset) are deselected there: `pytest -m "not weights and not data"`.
+
+
 ```powershell
 ruff check . ; ruff format .                        # lint + format
 pytest -q                                           # tests
@@ -82,12 +85,37 @@ Baseline: `python scripts/make_yolo_ball_dataset.py --out /kaggle/working/yolo_b
 
 ## Shot classifier
 
-`pipeline/shots/` turns ball-hit candidates into `shots.json`. The ball-event detector runs in high-recall mode to propose candidates. Each one gets features: the hitter's 17 keypoints normalised to the body, with far players mirrored, plus the ball relative to the hitter and court/timing features, over -0.5 s..+0.3 s resampled by time. A classifier then labels it forehand / backhand / smash / serve / other / none. A slow ball landing within 3 m of the net turns a shot into a dropshot (a rule, `configs/shots.yaml` `dropshot`).
+`pipeline/shots/` turns ball-hit candidates into `shots.json`. The ball-event detector runs in high-recall mode to propose candidates. Each one gets features: the hitter's 17 keypoints normalised to the body, with far players mirrored, plus the ball relative to the hitter and court/timing features, over -0.5 s..+0.3 s resampled by time. A classifier then labels it forehand / backhand / smash / serve / other / none.
+
+Two rules run on top of the classifier (`configs/shots.yaml`):
+- **Serve rule:** at each rally start, the most serve-like candidate whose hitter stands within 3.5 m of their back wall becomes the serve, and any other predicted serve is demoted. Servers stand behind the service line: train GT serves are 1.7–3.2 m from the wall and none within 1 m.
+- **Dropshot rule:** a slow ball landing within 3 m of the net becomes a dropshot.
 
 Training data comes from pipeline runs (`python -m pipeline.run --ball yolo --stages players,pose,court --start 0 --end 17021`, one per match). Labels come from PadelTracker100 shots within ±3 frames. Splits are the time blocks of `configs/splits.yaml`, and the test block is refused.
 
 ```
+pip install -e ".[train]"   # pinned scikit-learn / xgboost, for reproducible numbers
 python -m pipeline.shots.train --runs data/run/finalf_0_17021,data/run/finalm_0_17021 --models rf,xgb,gru
 ```
 
-This writes `models/shots/<run>/model_<kind>.joblib`, `confusion_<kind>.png` and `metrics.json` (val macro-F1, per-class P/R/F1, end-to-end hit P/R, candidate recall ceiling, dropshot rule). Runs are logged to W&B when `WANDB_API_KEY` is set.
+This writes `models/shots/<run>/model_<kind>.joblib`, `confusion_<kind>.png` and `metrics.json`. Every hit/shot metric is reported at ±3 and ±6 frames:
+- candidate recall ceiling;
+- per-candidate P/R/F1 and macro-F1;
+- end-to-end hit P/R/F1 and per-type P/R/F1;
+- type accuracy;
+- serve P/R before and after the serve rule, on val and on train out-of-fold;
+- dropshot rule.
+
+Runs are logged to W&B when `WANDB_API_KEY` is set.
+
+**Reproducibility.** Every model uses `train.seed`. XGBoost runs with a fixed thread count, since its trees change with it. The GRU runs on CPU with deterministic kernels and fixed threads. `metrics.json` records Python, library versions, the machine and a SHA-256 fingerprint of the dataset arrays. Two machines give the same numbers when the fingerprints match and the pinned versions (`train.pins`) are installed; the script warns otherwise. The tree models' seed spread (`seed_runs`) shows how much of any difference is just the seed: about ±0.01 macro-F1.
+
+**Val results** (local run of `shots_v2`; 137 GT shots, 8 serves, so per-class numbers are noisy):
+
+| model | macro-F1 ±3 / ±6 | hit P / R / F1 ±3 | hit P / R / F1 ±6 | type acc ±3 / ±6 | serve F1 ±3 / ±6 |
+|---|---|---|---|---|---|
+| rf | 0.526 / 0.533 | 0.644 / 0.766 / 0.700 | 0.736 / 0.876 / 0.800 | 0.800 / 0.783 | 0.500 / 0.625 |
+| **xgb** | **0.582 / 0.590** | **0.764 / 0.708 / 0.735** | **0.835 / 0.774 / 0.803** | **0.866 / 0.868** | 0.533 / 0.667 |
+| gru | 0.506 / 0.510 | 0.651 / 0.693 / 0.671 | 0.733 / 0.781 / 0.756 | 0.800 / 0.785 | 0.500 / 0.625 |
+
+Candidate recall ceiling: 0.949 at ±3 and 0.985 at ±6 frames.
