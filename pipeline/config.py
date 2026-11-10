@@ -31,8 +31,9 @@ def load_paths(config_dir: str | Path = CONFIG_DIR) -> dict[str, Any]:
 def is_absolute(p: str | Path) -> bool:
     """Absolute on this OS, or a Windows drive path (E:/data, D:\\x) on any OS: paths.yaml
     is shared between Windows laptops and Linux (Kaggle, CI), and a drive path is never
-    meant relative to the repo."""
-    return Path(p).is_absolute() or PureWindowsPath(p).is_absolute()
+    meant relative to the repo. Uses str(p): on Linux with Python 3.11,
+    PureWindowsPath(PosixPath("D:/x")) loses the drive (3.13 keeps it)."""
+    return Path(p).is_absolute() or PureWindowsPath(str(p)).is_absolute()
 
 
 def path(key: str, config_dir: str | Path = CONFIG_DIR) -> Path:

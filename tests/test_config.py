@@ -45,7 +45,7 @@ def test_drive_paths_are_absolute_on_any_os(tmp_path, value) -> None:
     """A Windows drive path is never joined to the repo root, also on Linux (CI, Kaggle),
     where pathlib alone would call it relative."""
     (tmp_path / "paths.yaml").write_text(f"dataset_root: '{value}'\n", encoding="utf-8")
-    assert is_absolute(value)
+    assert is_absolute(value) and is_absolute(Path(value))  # str and Path (as path() uses)
     assert dataset_root(tmp_path) == Path(value)
     assert not str(dataset_root(tmp_path)).startswith(str(REPO_ROOT))
 
