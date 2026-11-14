@@ -218,6 +218,26 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
     report["runner"] = {k: v for k, v in result.items() if k != "stages"}
     report.update(result["stages"])
 
+    # Rallies + tactics (offline post-processing from the contract files, like rendering).
+    if shots is not None:
+        from pipeline.rallies.build import build_rallies
+        from pipeline.tactics.build import build_report
+
+        rallies_file = build_rallies(shots, ball, events["cut_frames"], video=video)
+        rallies_file.save(out / "rallies.json")
+        written.add("rallies.json")
+        report["rallies"] = {"count": len(rallies_file.rallies)}
+
+        report_file = build_report(
+            shots, rallies_file, sink.files.get("court_coords.json"), video=video
+        )
+        report_file.save(out / "report.json")
+        written.add("report.json")
+        report["tactics"] = {
+            "players": len(report_file.players),
+            "insights": len(report_file.insights),
+        }
+
     if "render" in args.stages:
         t = time.perf_counter()
         players = sink.files["players.json"]
